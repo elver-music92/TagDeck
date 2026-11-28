@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TagDeck 1.2.7 - Tag · Crate · Play
+TagDeck 1.2.8 - Tag · Crate · Play
 © 2026 Thanasis Karageorgos
 
 This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
@@ -209,6 +209,9 @@ A library tool for DJs who use Serato DJ (was "Serato Tagger" up to 0.9.28). Not
     crate / In the whole library. Right-click outside the picked chips picks only that chip. The chip commands work on
     the picked chips: Bring to Front, Send to Back, Replace with, Remove (the picked chips or every track with these
     tags). "Remove Selection..." is gone.
+  * 1.2.8: chip menu in this order: Edit Tag | + Add (grey), Select, Bring to Front, Send to Back, Replace with,
+    Rename, Merge with, New smart crate from, Remove | Clear (one "+ Add", no Deselect: Esc or a click). Del removes
+    the picked chips (asks: the picked ones or every track); without picked chips it is still Remove from crate.
   * Diagnostics go to tagdeck_debug.log next to this script (or the .exe).
 
 Setup (Windows)
@@ -10704,7 +10707,7 @@ def funnel_icon(color, count=0):
 
 # ---- 0.9.29: TagDeck - name, logo (the tag chip winking with its x), window icon, own title bar, About
 APP_NAME = "TagDeck"
-APP_VERSION = "1.2.7"
+APP_VERSION = "1.2.8"
 APP_COPYRIGHT = "\u00A9 2026 Thanasis Karageorgos"
 APP_SLOGAN = "Tag · Crate · Play"
 LOGO_INK = "#C9732F"
@@ -13134,7 +13137,8 @@ class MainWindow(TitleBarMixin, QMainWindow):
                  "vol_down": lambda: self.vol.setValue(self.vol.value() - 5),
                  "search": lambda: (self.search.setFocus(), self.search.selectAll()),
                  "zoom_in": self.zoom.zoom_in, "zoom_out": self.zoom.zoom_out,
-                 "edit_field": self._edit_current_field, "remove_from_crate": self.remove_from_crate,
+                 "edit_field": self._edit_current_field,
+                 "remove_from_crate": lambda: self.chip_remove_picked() if CHIP_SEL else self.remove_from_crate(),
                  "crate_rename": lambda: self.crate_rename(self.tree.currentItem()),
                  "crate_delete": lambda: (self.crates_delete(self._selected_crate_items())         # 1.1
                                           if len(self._selected_crate_items()) > 1
@@ -15930,34 +15934,36 @@ class MainWindow(TitleBarMixin, QMainWindow):
             shown = label if len(label) < 40 else label[:37] + "..."
             tags = self._picked_tags()
             what = ("\"%s\"" % shown) if len(tags) == 1 else "%d chips" % len(CHIP_SEL)
-            self._picked_menu(menu)
-            if label.lower() not in {x.strip().lower() for x in self.cfg["fields"][f]["tags"]} and len(tags) == 1:
-                a = menu.addAction("+  Add \"%s\" to the %s list" % (
-                    shown, self.cfg["fields"][f]["name"]))                  # 1.2.3: a grey chip becomes a tag
-                a.triggered.connect(lambda _=False, tt=label: (self.add_to_tag_list(f, [tt]), self.chip_clear()))
-                menu.addSeparator()
+            # 1.2.8 order: Edit Tag | Add, Select, Front, Back, Replace, Rename, Merge, New smart crate, Remove | Clear
+            menu.addAction("Edit Tag...").triggered.connect(                    # 1.2.6: Edit lists, on this tag
+                lambda _=False, tt=label: self.edit_tag_lists((f, tt)))
+            menu.addSeparator()
+            self._picked_menu(menu)                  # 1.2.8: the one "+ Add" for grey chips
             selm = menu.addMenu("Select \"%s\"" % shown)                    # 1.2.7
             selm.addAction("In this crate").triggered.connect(lambda _=False, tt=label: self.chip_select(f, tt, "crate"))
             selm.addAction("In the whole library").triggered.connect(
                 lambda _=False, tt=label: self.chip_select(f, tt, "library"))
             front, back = self._picked_moves(False), self._picked_moves(True)
             if front:                                # 1.2.6: only when it moves a tag
-                menu.addAction("Bring %s to Front%s" % (what, cntc(len(front)))).triggered.connect(
-                    lambda _=False, ii=front: self.chip_ops("front", inst=ii))
+                menu.addAction("Bring %s to Front%s" % (what, cntc(len(front)) if len(tags) == 1 else "")
+                               ).triggered.connect(lambda _=False, ii=front: self.chip_ops("front", inst=ii))
             if back:
-                menu.addAction("Send %s to Back%s" % (what, cntc(len(back)))).triggered.connect(
-                    lambda _=False, ii=back: self.chip_ops("back", inst=ii))
+                menu.addAction("Send %s to Back%s" % (what, cntc(len(back)) if len(tags) == 1 else "")
+                               ).triggered.connect(lambda _=False, ii=back: self.chip_ops("back", inst=ii))
             self._picked_replace_menu(menu)
             menu.addAction("Rename \"%s\"..." % shown).triggered.connect(        # 1.2.5: every track
                 lambda _=False, tt=label: self.chip_rename(f, tt))
-            menu.addAction("Edit Tag...").triggered.connect(                    # 1.2.6: Edit lists, on this tag
-                lambda _=False, tt=label: self.edit_tag_lists((f, tt)))
             menu.addAction("Merge \"%s\" with..." % shown).triggered.connect(     # 1.2.6: listed or grey
                 lambda _=False, tt=label: self.chip_merge(f, tt))
+            self._smart_menu(menu)
+            menu.addAction("Remove %s...%s" % (what, self._key_text("remove_from_crate"))
+                           ).triggered.connect(self.chip_remove_picked)        # 1.2.7; Del too (1.2.8)
             menu.addSeparator()
-            menu.addAction("Remove %s..." % what).triggered.connect(self.chip_remove_picked)   # 1.2.7
         else:
             self._picked_menu(menu)
+            if CHIP_SEL:
+                self._smart_menu(menu)
+                menu.addSeparator()
         if f == "c" and len(rows) <= 30:             # 1.2.3: a comment with several values (written by another tool)
             multi = [r for r in rows if os.path.exists(self.model.tracks[r]["full"]) and
                      comm_values(self.model.tracks[r]["full"])]
@@ -16311,29 +16317,37 @@ class MainWindow(TitleBarMixin, QMainWindow):
         return self.chip_ops("replace", v)
 
     def _picked_menu(self, menu):
-        """The commands for the picked chips, at the top of a chip's menu."""
+        """1.2.8: the "+ Add" for grey picked chips (one entry)."""
         if not CHIP_SEL:
             return
         tags = self._picked_tags()
+        grey = [(f, t) for (f, low), t in tags.items()
+                if low not in {x.strip().lower() for x in self.cfg["fields"][f]["tags"]}]
+        if len(grey) == 1:                          # 1.2.8: one grey chip: by its name
+            gf, gt = grey[0]
+            menu.addAction("+  Add \"%s\" to the %s list" % (gt if len(gt) < 40 else gt[:37] + "...",
+                                                             self.cfg["fields"][gf]["name"])
+                           ).triggered.connect(lambda: self._add_picked_grey(grey))
+        elif grey:
+            menu.addAction("+  Add the %d grey chips to the tag lists" % len(grey)
+                           ).triggered.connect(lambda: self._add_picked_grey(grey))
+
+    def _smart_menu(self, menu):
+        """1.2.8: New smart crate from the picked chips (one tag: no choice; several: All / Any)."""
+        tags = self._picked_tags()
         n = len(tags)
-        names = ", ".join("%s: %s" % (self.cfg["fields"][f]["name"], t) for (f, _), t in sorted(tags.items()))
-        if n > 1:                                   # 1.2.5: two lines; the names are in the tooltip
+        if n > 1:
+            names = ", ".join("%s: %s" % (self.cfg["fields"][f]["name"], t) for (f, _), t in sorted(tags.items()))
             sm = menu.addMenu("New smart crate from %d chips" % n)
             sm.setToolTipsVisible(True)
             sm.menuAction().setToolTip(names)
             sm.addAction("All (tracks with all %d)..." % n).triggered.connect(lambda: self.smart_from_chips(True))
             sm.addAction("Any (tracks with any of the %d)..." % n).triggered.connect(
                 lambda: self.smart_from_chips(False))
-        else:
-            menu.addAction("New smart crate with this chip...").triggered.connect(lambda: self.smart_from_chips(True))
-        grey = [(f, t) for (f, low), t in tags.items()
-                if low not in {x.strip().lower() for x in self.cfg["fields"][f]["tags"]}]
-        if grey:
-            menu.addAction("+  Add the %d grey chip%s to the tag lists" % (len(grey), "" if len(grey) == 1 else "s")
-                           ).triggered.connect(lambda: self._add_picked_grey(grey))
-        k = len(CHIP_SEL)
-        menu.addAction("Deselect %d chip%s  (Esc)" % (k, "" if k == 1 else "s")).triggered.connect(self.chip_clear)
-        menu.addSeparator()
+        elif n == 1:
+            t = next(iter(tags.values()))
+            menu.addAction("New smart crate from \"%s\"..." % (t if len(t) < 40 else t[:37] + "...")
+                           ).triggered.connect(lambda: self.smart_from_chips(True))
 
     def _add_picked_grey(self, grey):
         for f in {f for f, _ in grey}:

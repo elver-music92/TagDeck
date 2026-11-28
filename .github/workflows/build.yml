@@ -21,9 +21,9 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -87,7 +87,7 @@ jobs:
           Compress-Archive -Path build\dist\TagDeck -DestinationPath "build\setup\TagDeck-${{ steps.ver.outputs.version }}-portable.zip"
 
       - name: Keep the files of this run
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: TagDeck-${{ steps.ver.outputs.version }}-windows
           path: build\setup\*

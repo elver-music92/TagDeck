@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TagDeck 1.2.5 - Tag · Crate · Play
+TagDeck 1.2.6 - Tag · Crate · Play
 © 2026 Thanasis Karageorgos
 
 This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
@@ -201,6 +201,10 @@ A library tool for DJs who use Serato DJ (was "Serato Tagger" up to 0.9.28). Not
     lists. Status bar: the selected crates under the crate panel, the selection under the list. Edit lists:
     Rename. Undo / Redo in one frame, grey when empty. Chip menu: Rename here, Remove asks from where. Double /
     Half BPM on Serato's Tempo Map. Split twins from selected smart crates.
+  * 1.2.6: Each crate, All and each folder keeps its own sort (a never-sorted normal crate in its own order);
+    a folder uses the default columns. Settings > Remember Columns Per Crate. Chip menu: Edit <Field> Tags, Merge
+    with..., Replace asks this / the selected / all tracks; Bring to Front / Send to Back only when it moves the tag.
+    Merge works on one tag. PySide imports at the top (Settings and dialogs open faster).
   * Diagnostics go to tagdeck_debug.log next to this script (or the .exe).
 
 Setup (Windows)
@@ -240,6 +244,10 @@ from PySide6.QtWidgets import (
     QStyleOptionViewItem, QTableView, QTableWidget, QTableWidgetItem, QTabWidget, QToolButton, QTreeWidget,
     QTreeWidgetItem, QTreeWidgetItemIterator, QVBoxLayout, QWidget,
 )
+# 1.2.6: imported once here, not inside functions (each import there made PySide re-read this file)
+from PySide6.QtCore import QBuffer, QDate, QFile, QIODevice, QLineF, QMimeData, QPointF as _P, QRect as _R, QTimer as _T  # noqa: E402
+from PySide6.QtGui import QBrush, QCursor, QDesktopServices, QDrag, QFontDatabase, QImageReader, QLinearGradient, QPainterPath, QPolygonF  # noqa: E402
+from PySide6.QtWidgets import QAbstractButton, QAbstractScrollArea, QAbstractSlider, QAbstractSpinBox, QCheckBox as _CB, QColorDialog, QDateEdit, QDoubleSpinBox, QFontComboBox, QGraphicsDropShadowEffect, QGroupBox, QHeaderView as _H, QKeySequenceEdit, QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter as _Sp, QWidgetAction  # noqa: E402
 from PySide6.QtMultimedia import QAudioDecoder, QAudioFormat
 
 
@@ -392,6 +400,8 @@ DEFAULT_CONFIG = {
                 {"key": "3", "f": "c", "tag": "closing"}],
     "autoplay_next": True,
     "open_last_crate": True,
+    "cols_per_crate": False,          # 1.2.6: column changes on a crate become its own columns
+    "view_sorts": {},                 # 1.2.6: each crate / All / folder keeps its own sort
     "last_crate": "",
     "wf_decoder": "auto",             # auto (Qt, then PyAV), qt, pyav
     "shortcuts": {},                  # program controls; missing ones use CONTROLS defaults
@@ -741,6 +751,14 @@ def field_front(cfg, f):
     if "front" in fc:
         return bool(fc["front"])
     return f in ("g", "c") and bool(cfg.get("tags_front", True))
+
+
+def tag_to_back(raw, tag, vocab):
+    """1.2.6 "Send to back": move a tag that is in the field to the last place (else unchanged)."""
+    if find_tag(parse(raw, vocab)[0], tag) < 0:
+        return raw
+    return toggle_tag(toggle_tag(raw, tag, vocab, "remove"), tag,
+                      Vocab(vocab, vocab.split, vocab.sep, vocab.space, False), "add")
 
 
 def tag_to_front(raw, tag, vocab):
@@ -1946,7 +1964,6 @@ def show_in_explorer(path):
         import subprocess
         subprocess.Popen(["explorer", "/select,", str(path)])
     else:
-        from PySide6.QtGui import QDesktopServices
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
 
 
@@ -3287,7 +3304,6 @@ class CueBar(QWidget):
 
     # 0.9.30: drag a set hot cue onto another number
     def eventFilter(self, obj, ev):
-        from PySide6.QtCore import QEvent
         if obj in self.btns:
             k = self.btns.index(obj)
             t = ev.type()
@@ -3296,8 +3312,6 @@ class CueBar(QWidget):
             elif t == QEvent.Type.MouseMove and self._drag0 and self._drag0[0] == k and \
                     (ev.position().toPoint() - self._drag0[1]).manhattanLength() >= QApplication.startDragDistance():
                 self._drag0 = None
-                from PySide6.QtGui import QDrag
-                from PySide6.QtCore import QMimeData
                 md = QMimeData()
                 md.setData(self.MIME, QByteArray(str(k).encode()))
                 d = QDrag(obj)
@@ -3376,7 +3390,6 @@ class CueBar(QWidget):
 def _cue_bar_neon(self, cues, loaded=True):
     """0.9.20: hot cues as in the mockup: a rounded pill with a soft glow in its color, number + name on the
     left, x joined on the right (a darker part of the same color); empty ones dashed with "+ N"."""
-    from PySide6.QtWidgets import QGraphicsDropShadowEffect
     by = {c[0]: c for c in cues}
     rad = max(4, min(10, int(THEME.get("control_radius", 8)) - 2))
     h_ = 30
@@ -4329,7 +4342,6 @@ class _ZoomBase:
         return img
 
     def _draw(self, p):
-        from PySide6.QtCore import QLineF, QPointF, QRectF
         w, h = self.width(), self.height()
         if self.animating and self.clock is not None and self._press is None:
             self.pos = max(0.0, float(self.clock()))
@@ -4570,7 +4582,6 @@ def header_icon(kind):
     """1.2: tiny pictures for the narrow Status (a pencil) and Quality (a level meter) column titles."""
     if kind in _HEADER_ICONS:
         return _HEADER_ICONS[kind]
-    from PySide6.QtGui import QIcon
     pm = QPixmap(36, 36)
     pm.setDevicePixelRatio(3)
     pm.fill(Qt.GlobalColor.transparent)
@@ -4596,7 +4607,6 @@ def header_icon(kind):
 
 def gear_icon(color, size=16):
     """1.2: a small gear (Tools > Settings)."""
-    from PySide6.QtGui import QIcon, QPainterPath
     pm = QPixmap(size * 3, size * 3)
     pm.setDevicePixelRatio(3)
     pm.fill(Qt.GlobalColor.transparent)
@@ -4710,7 +4720,6 @@ def _close_menus(m):
 def color_grid_menu(parent, colors, cols, on_pick, none_label=None):
     """0.9.14: a popup with color squares (no codes; the name as tooltip). colors: [(QColor or None, value,
     tooltip)]; None = "no color" (crossed square)."""
-    from PySide6.QtWidgets import QWidgetAction
     m = QMenu(parent)
     w = QWidget()
     g = QGridLayout(w)
@@ -4747,8 +4756,6 @@ def track_color_choices():
 
 def arrow_icon(direction):
     """0.9.14: a curved undo (-1) / redo (+1) arrow, drawn here so it shows in every theme and when disabled."""
-    from PySide6.QtGui import QPainterPath, QPolygonF
-    from PySide6.QtCore import QPointF, QRectF
     icon = QIcon()
     for mode, col in ((QIcon.Mode.Normal, QColor(220, 225, 232)), (QIcon.Mode.Disabled, QColor(110, 116, 128))):
         pm = QPixmap(32, 32)
@@ -5254,7 +5261,6 @@ class TrackProxy(QSortFilterProxyModel):
 def draw_state(painter, c, state, font):
     """1.2: the small state pictures. Serato's: missing (red triangle), corrupt (lightning), read-only (gold
     lock), beatgrid locked (blue lock). TagDeck's: not written (pencil), written (tick), failed (cross)."""
-    from PySide6.QtGui import QPolygonF
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.translate(c.x() - 6, c.y() - 6)
@@ -5341,7 +5347,6 @@ class QualityDelegate(QStyledItemDelegate):
         super().initStyleOption(option, index)
         fg = index.data(Qt.ItemDataRole.ForegroundRole)
         if fg is not None:
-            from PySide6.QtGui import QPalette
             c = fg.color() if hasattr(fg, "color") else QColor(fg)
             option.palette.setColor(QPalette.ColorRole.HighlightedText, c)
 
@@ -5741,8 +5746,6 @@ def playing_mark(color, font=None):
     key = (color, cap, dpr)
     pm = _PLAY_MARKS.get(key)
     if pm is None:
-        from PySide6.QtGui import QPolygonF
-        from PySide6.QtCore import QPointF
         w = max(5, int(round(cap * 0.86)))
         pm = QPixmap(int(round(w * dpr)), int(round(cap * dpr)))
         pm.setDevicePixelRatio(dpr)
@@ -5886,8 +5889,6 @@ class DragTagView(TagView):
         self.setDropIndicatorShown(False)
 
     def startDrag(self, actions):
-        from PySide6.QtCore import QMimeData
-        from PySide6.QtGui import QDrag
         sel = self.selectionModel()
         rows = sorted({self.model().mapToSource(i).row() for i in sel.selectedRows()}) if sel else []
         if not rows:
@@ -5896,7 +5897,6 @@ class DragTagView(TagView):
         md.setData(MIME_ROWS, QByteArray(json.dumps(rows).encode("utf-8")))
         # 0.9.22: the files too, so they can be dropped on other programs (Spek...). Only as a copy: dropped on
         # Explorer the file is copied, never moved away from where Serato expects it.
-        from PySide6.QtCore import QUrl
         md.setUrls([QUrl.fromLocalFile(self.model().sourceModel().tracks[r]["full"]) for r in rows])
         md.setText("%d track%s" % (len(rows), "" if len(rows) == 1 else "s"))
         drag = QDrag(self)
@@ -5927,7 +5927,6 @@ class DragTagView(TagView):
             if y + h < 0 or y > self.viewport().height():
                 return
             # a thin line (2 px) with a soft glow only towards the row, not towards the border
-            from PySide6.QtGui import QLinearGradient
             acc = QColor(THEME.get("accent", "#7df9ff"))
             p = QPainter(self.viewport())
             g = QLinearGradient(2, 0, 14, 0)
@@ -6045,8 +6044,6 @@ class CrateTree(QTreeWidget):
         return d[0] if d else None
 
     def startDrag(self, actions):
-        from PySide6.QtCore import QMimeData
-        from PySide6.QtGui import QDrag
         item = self.currentItem()
         if self.kind(item) not in ("crate", "smart", "group"):
             return
@@ -6077,7 +6074,6 @@ class CrateTree(QTreeWidget):
             self.viewport().update()
         if item is self._hover:
             return
-        from PySide6.QtGui import QBrush
         if self._hover is not None:
             try:
                 self._hover.setBackground(0, QBrush())
@@ -6191,7 +6187,6 @@ class SmartCrateDialog(QDialog):
         self.match.currentIndexChanged.connect(self._update)
         top.addWidget(self.match)
         v.addLayout(top)
-        from PySide6.QtWidgets import QScrollArea
         self.area = QScrollArea()
         self.area.setWidgetResizable(True)
         self.box = QWidget()
@@ -6231,7 +6226,6 @@ class SmartCrateDialog(QDialog):
 
     # one rule row
     def _add_rule(self, r):
-        from PySide6.QtWidgets import QSpinBox, QDateEdit
         w = QWidget()
         h = QHBoxLayout(w)
         h.setContentsMargins(0, 0, 0, 0)
@@ -6277,7 +6271,6 @@ class SmartCrateDialog(QDialog):
                     ed.setValue(int(_num(old_text) or 0))
                     ed.valueChanged.connect(self._update)
                 elif kind == "date":
-                    from PySide6.QtCore import QDate
                     ed = QDateEdit()
                     ed.setCalendarPopup(True)
                     ed.setDisplayFormat("dd/MM/yyyy")
@@ -6411,7 +6404,6 @@ class CrateTreeDelegate(QStyledItemDelegate):
             painter.restore()
 
     def editorEvent(self, event, model, option, index):
-        from PySide6.QtCore import QEvent
         d = index.data(Qt.ItemDataRole.UserRole)
         if d and d[0] == "smart" and event.type() == QEvent.Type.MouseButtonRelease and \
                 self._pencil_rect(option.rect).contains(event.position().toPoint()):
@@ -6423,7 +6415,6 @@ class CrateTreeDelegate(QStyledItemDelegate):
 def crate_iso_icon(kind):
     """1.1: an isometric wooden record crate with records standing in it; smart crates in cyan; a twin crate has a
     small "T" at the top left."""
-    from PySide6.QtGui import QPolygonF, QIcon
     pm = QPixmap(54, 48)
     pm.setDevicePixelRatio(3)
     pm.fill(Qt.GlobalColor.transparent)
@@ -6477,7 +6468,6 @@ def section_shadow(label):
     """1.1.5: a soft dark shadow under a small section title, so it reads on a light background picture."""
     if THEME.get("classic") or THEME.get("texture") != "image":
         return
-    from PySide6.QtWidgets import QGraphicsDropShadowEffect
     e = QGraphicsDropShadowEffect(label)
     e.setBlurRadius(6)
     e.setOffset(0, 1)
@@ -6490,7 +6480,6 @@ TWIN_ROLE = Qt.ItemDataRole.UserRole + 41      # 1.1: the tree item is a twin cr
 
 def plus_icon(color):
     """1.1.1: the isometric crate (orange = crate, cyan = smart crate) with a round + at the bottom right."""
-    from PySide6.QtGui import QIcon
     smart = QColor(color).name().lower() == "#5fd4e6"
     base = crate_iso_icon("smart" if smart else "crate").pixmap(QSize(18, 16), 3.0)
     pm = QPixmap(66, 54)
@@ -6621,7 +6610,6 @@ class CratePropsDialog(QDialog):
             self.accept()
 
     def _fill(self, select=None):
-        from PySide6.QtWidgets import QSpinBox
         self.table.setRowCount(0)
         for i, (c, w, on) in enumerate(self.rows):
             self.table.insertRow(i)
@@ -6669,7 +6657,6 @@ class _WheelGuard(QObject):
     hopping from box to box)."""
 
     def eventFilter(self, obj, ev):
-        from PySide6.QtCore import QEvent
         if ev.type() != QEvent.Type.Wheel:
             return False
         owner = obj.parentWidget() if isinstance(obj, QLineEdit) and isinstance(obj.parentWidget(), QComboBox) \
@@ -6678,7 +6665,6 @@ class _WheelGuard(QObject):
             return False                         # its list is open: scroll the list
         if owner.hasFocus() and not isinstance(owner, QComboBox):
             return False                         # a number box being edited may use the wheel
-        from PySide6.QtWidgets import QAbstractScrollArea
         w = owner.parentWidget()
         while w is not None and not isinstance(w, QAbstractScrollArea):
             w = w.parentWidget()
@@ -6695,7 +6681,6 @@ def guard_wheel(root):
     global _WHEEL_GUARD
     if _WHEEL_GUARD is None:
         _WHEEL_GUARD = _WheelGuard()
-    from PySide6.QtWidgets import QAbstractSpinBox, QKeySequenceEdit
     kinds = (QComboBox, QAbstractSpinBox, QKeySequenceEdit)
     widgets = ([root] if isinstance(root, kinds) else []) + [w for k in kinds for w in root.findChildren(k)]
     for w in widgets:
@@ -6723,6 +6708,7 @@ class TagListDialog(QDialog):
         self.resize(600, 520)
         self.cfg, self.model, self.on_apply = cfg, model, on_apply
         self.lists, self.removals, self.merges, self.fronts = {}, {}, {}, {}
+        self.backs = {}                                # 1.2.6: Send to back
         self.front_boxes = {}
         lay = QVBoxLayout(self)
         info = QLabel("Edit renames the tag in every track that has it. Delete asks whether to remove it from the "
@@ -6746,6 +6732,7 @@ class TagListDialog(QDialog):
             self.removals[f] = []
             self.merges[f] = []
             self.fronts[f] = []
+            self.backs[f] = []
             pl.addWidget(lw)
             side = QVBoxLayout()
             for label, fn in (("Add", lambda _=False, w=lw: self._new(w)),
@@ -6754,6 +6741,7 @@ class TagListDialog(QDialog):
                               ("Merge...", lambda _=False, ff=f, w=lw: self._merge(ff, w)),
                               ("Delete", lambda _=False, ff=f, w=lw: self._del(ff, w)),
                               ("Bring to front", lambda _=False, ff=f, w=lw: self._front(ff, w)),
+                              ("Send to back", lambda _=False, ff=f, w=lw: self._front(ff, w, back=True)),
                               ("Suggest from library...", lambda _=False, ff=f, w=lw: self._suggest(ff, w))):
                 b = QPushButton(label)
                 b.setAutoDefault(False)
@@ -6761,13 +6749,11 @@ class TagListDialog(QDialog):
                 side.addWidget(b)
             cb = QToolButton()
             cb.setText("Color...")
-            from PySide6.QtWidgets import QSizePolicy
             cb.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             cb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             cb.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
             cb.setToolTip("Chip color of the selected tags")
             cm = QMenu(cb)
-            from PySide6.QtWidgets import QWidgetAction
             grid_w = QWidget()
             grid = QGridLayout(grid_w)
             grid.setContentsMargins(8, 8, 8, 8)
@@ -6811,7 +6797,6 @@ class TagListDialog(QDialog):
     def _swatch(hexc):
         pm = QPixmap(14, 14)
         pm.fill(QColor(hexc))
-        from PySide6.QtGui import QIcon
         return QIcon(pm)
 
     @staticmethod
@@ -6864,17 +6849,25 @@ class TagListDialog(QDialog):
 
     def _merge(self, f, lw):
         items = lw.selectedItems()
-        if len(items) < 2:
-            QMessageBox.information(self, "Merge tags", "Select two or more tags to merge (Ctrl+click).")
-            return
+        if not items:
+            QMessageBox.information(self, "Merge tags", "Select the tag (or tags, Ctrl+click) to merge.")
+            return False
         dlg = QDialog(self)
         dlg.setWindowTitle("Merge tags")
         v = QVBoxLayout(dlg)
         names = [it.text().strip() for it in items]
-        v.addWidget(QLabel("Merge %s\ninto one tag named:" % ", ".join("\"%s\"" % n for n in names)))
         name = QComboBox()
         name.setEditable(True)
-        name.addItems(names)
+        if len(items) == 1:                          # 1.2.6: one tag: merge it into another one of the list
+            v.addWidget(QLabel("Merge \"%s\" into:" % names[0]))
+            name.addItems(sort_tags([lw.item(i).text().strip() for i in range(lw.count())
+                                     if lw.item(i) not in items]))
+            name.setCurrentIndex(-1)
+            name.setEditText("")
+            name.lineEdit().setPlaceholderText("a tag of the list, or a new name")
+        else:
+            v.addWidget(QLabel("Merge %s\ninto one tag named:" % ", ".join("\"%s\"" % n for n in names)))
+            name.addItems(names)
         v.addWidget(name)
         note = QLabel("Every track that has any of them gets the new name once. Pending until Review and write; "
                       "Undo takes it back.")
@@ -6884,12 +6877,15 @@ class TagListDialog(QDialog):
         bb.accepted.connect(dlg.accept)
         bb.rejected.connect(dlg.reject)
         v.addWidget(bb)
+        self._merge_dlg = dlg
         if not dlg.exec():
-            return
+            return False
         target = name.currentText().strip()
         if not target or any(c in target for c in ",;|"):
             QMessageBox.warning(self, "Merge tags", "Not a valid tag name: \"%s\"" % target)
-            return
+            return False
+        if len(items) == 1 and target.lower() == names[0].lower():
+            return False
         keep = next((it for it in items if it.text().strip().lower() == target.lower()), None)
         other = next((lw.item(i) for i in range(lw.count()) if lw.item(i) not in items
                       and lw.item(i).text().strip().lower() == target.lower()), None)
@@ -6912,6 +6908,7 @@ class TagListDialog(QDialog):
         lw.clearSelection()
         lw.setCurrentItem(keep)
         self._resort(lw)
+        return True
 
     def _set_color(self, lw, hexc):
         for it in lw.selectedItems() or ([lw.currentItem()] if lw.currentItem() else []):
@@ -6964,29 +6961,34 @@ class TagListDialog(QDialog):
         voc = self.model.vocab(f)
         return sum(1 for t in self.model.tracks if find_tag(parse(t[f], voc)[0], tag) >= 0)
 
-    def _front(self, f, lw):
-        """0.9.22 Bring to front: in every track that has the selected tag(s), put it first in this field."""
+    def _front(self, f, lw, back=False):
+        """0.9.22 Bring to front: in every track that has the selected tag(s), put it first in this field.
+        1.2.6: back=True: Send to back, put it last."""
+        title = "Send to back" if back else "Bring to front"
         tags = [(it.data(self.ORIG) or it.text()).strip() for it in lw.selectedItems()]
         tags = [t for t in tags if t]
         if not tags:
-            QMessageBox.information(self, "Bring to front", "Select a tag in the list first.")
+            QMessageBox.information(self, title, "Select a tag in the list first.")
             return
         n = sum(self._count(f, t) for t in tags)
         name = self.cfg["fields"][f]["name"]
         names = ", ".join("\"%s\"" % t for t in tags[:6]) + (" ..." if len(tags) > 6 else "")
         if not n:
-            QMessageBox.information(self, "Bring to front", "No track has %s in %s." % (names, name))
+            QMessageBox.information(self, title, "No track has %s in %s." % (names, name))
             return
-        if QMessageBox.question(self, "Bring to front",
-                                "Put %s first in %s, in the tracks that have %s (up to %d track%s)?\n\n"
+        if QMessageBox.question(self, title,
+                                "Put %s %s in %s, in the tracks that have %s (up to %d track%s)?\n\n"
                                 "This happens when you press OK or Apply. Like other edits it is pending "
                                 "(written as set in Settings) and Undo takes it back."
-                                % (names, name, "it" if len(tags) == 1 else "them", n, "" if n == 1 else "s")) \
+                                % (names, "last" if back else "first", name, "it" if len(tags) == 1 else "them", n,
+                                   "" if n == 1 else "s")) \
                 != QMessageBox.StandardButton.Yes:
             return
+        mine, other = (self.backs[f], self.fronts[f]) if back else (self.fronts[f], self.backs[f])
         for t in tags:
-            if t.lower() not in [x.lower() for x in self.fronts[f]]:
-                self.fronts[f].append(t)
+            other[:] = [x for x in other if x.lower() != t.lower()]      # the last choice wins
+            if t.lower() not in [x.lower() for x in mine]:
+                mine.append(t)
 
     def _del(self, f, lw):
         items = lw.selectedItems()
@@ -7096,14 +7098,15 @@ class TagListDialog(QDialog):
                 self.cfg["fields"][f]["front"] = self.front_boxes[f].isChecked()
             self._resort(lw)
             renames = list(self.merges[f]) + renames
-            if renames or self.removals[f] or self.fronts[f]:
+            if renames or self.removals[f] or self.fronts[f] or self.backs[f]:
                 ops.append({"f": f, "renames": renames, "removals": list(self.removals[f]), "old_tags": old_tags,
-                            "fronts": list(self.fronts[f])})
+                            "fronts": list(self.fronts[f]), "backs": list(self.backs[f])})
             for i in range(lw.count()):          # what is in the list now is the new starting point
                 lw.item(i).setData(self.ORIG, lw.item(i).text().strip())
             self.removals[f] = []
             self.merges[f] = []
             self.fronts[f] = []
+            self.backs[f] = []
         return ops
 
     def _apply(self):
@@ -7189,7 +7192,6 @@ class SettingsDialog(QDialog):
 
     def _pad_spins(self):
         """1.2: the number in a spin box keeps off its left edge, as the text in the other fields."""
-        from PySide6.QtWidgets import QAbstractSpinBox
         for sp in self.findChildren(QAbstractSpinBox):
             sp.lineEdit().setTextMargins(5, 0, 0, 0)
 
@@ -7212,7 +7214,6 @@ class SettingsDialog(QDialog):
     # ---- General (1.2: Audio, Library & Tagging, Display; the rest only in developer mode)
     def _general(self):
         cfg = self.cfg
-        from PySide6.QtWidgets import QGroupBox, QScrollArea, QSpinBox, QDoubleSpinBox
         page = QScrollArea()
         page.setWidgetResizable(True)
         page.setFrameShape(QScrollArea.Shape.NoFrame)
@@ -7312,6 +7313,12 @@ class SettingsDialog(QDialog):
         self.open_last.setChecked(bool(cfg.get("open_last_crate", True)))
         self.open_last.setToolTip("On start, open the crate that was selected last time")
         forms["lib"].addRow("Last Crate Session", self.open_last)
+        self.cols_per_crate = ToggleSwitch()                                   # 1.2.6
+        self.cols_per_crate.setChecked(bool(cfg.get("cols_per_crate", False)))
+        self.cols_per_crate.setToolTip("Each crate keeps the columns you set while it is open (which are shown, "
+                                       "their width and order). Crates you never changed use the default columns.\n"
+                                       "Off: only crates given their own columns in Manage Columns keep them.")
+        forms["lib"].addRow("Remember Columns Per Crate", self.cols_per_crate)
         self.write_mode = QComboBox()
         self.write_mode.addItem("Automatically", "auto")
         self.write_mode.addItem("Only from Review and Write", "review")
@@ -7515,7 +7522,6 @@ class SettingsDialog(QDialog):
 
     @staticmethod
     def _open(path):
-        from PySide6.QtGui import QDesktopServices
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
     def _clear_caches(self):
@@ -7575,7 +7581,6 @@ class SettingsDialog(QDialog):
 
     # ---- Hotkeys
     def _keyboard(self):
-        from PySide6.QtWidgets import QKeySequenceEdit, QGroupBox, QScrollArea
         page = QWidget()
         v = QVBoxLayout(page)
         v.setSpacing(12)
@@ -7716,7 +7721,6 @@ class SettingsDialog(QDialog):
                  "Nothing playing", "Write all now", "Review and write..."]
 
     def _appearance(self):
-        from PySide6.QtWidgets import QScrollArea, QGroupBox, QFontComboBox
         page = QWidget()
         v = QVBoxLayout(page)
         top = QHBoxLayout()
@@ -7911,14 +7915,12 @@ class SettingsDialog(QDialog):
         b.setText("%s   %s" % (b.text().split("   ")[0], hexc.upper()))
 
     def _pick_theme_color(self, key):
-        from PySide6.QtWidgets import QColorDialog
         b = self.t_colors[key]
         c = QColorDialog.getColor(QColor(b.property("hex") or "#000000"), self, "Color: %s" % key)
         if c.isValid():
             self._paint_color_button(b, c.name())
 
     def _pick_tint(self):
-        from PySide6.QtWidgets import QColorDialog
         c = QColorDialog.getColor(QColor(self.t_tint.property("hex") or "#ffffff"), self, "Tint color")
         if c.isValid():
             self._paint_color_button(self.t_tint, c.name())
@@ -8144,7 +8146,6 @@ class SettingsDialog(QDialog):
 
     def _hk_block(self, key, lines):
         """One tag hotkey: the key, then one line (field + tag) per tag it sets; + adds a line."""
-        from PySide6.QtWidgets import QKeySequenceEdit, QFrame
         fr = QFrame()
         fr.setObjectName("hk")
         fr.setStyleSheet("QFrame#hk{border:1px solid #2f3340;border-radius:4px;}")
@@ -8302,6 +8303,7 @@ class SettingsDialog(QDialog):
         self.cfg["autoplay_next"] = self.autoplay.isChecked()
         self.cfg["cue_order"] = self.cue_order.currentData()
         self.cfg["open_last_crate"] = self.open_last.isChecked()
+        self.cfg["cols_per_crate"] = self.cols_per_crate.isChecked()
         self.cfg["write_mode"] = self.write_mode.currentData()
         self.cfg["wf_decoder"] = self.decoder.currentData()
         self.cfg["tag_lines"] = self.tag_lines.currentData()
@@ -9529,7 +9531,6 @@ class ResearchDialog(QDialog):
 
     def __init__(self, mw, rows, fields):
         super().__init__(mw)
-        from PySide6.QtWidgets import QSplitter as _Sp
         self.mw, self.rows, self.fields = mw, list(rows), set(fields)
         self.single = self.fields != {k for k, _ in RESEARCH_FIELDS}     # 1.2.5: one field asked (Year, Genre...)
         self.setWindowTitle("Research - %d track%s" % (len(rows), "" if len(rows) == 1 else "s"))
@@ -10055,7 +10056,6 @@ class ResearchDialog(QDialog):
 
     def _sc_search(self):
         import urllib.parse
-        from PySide6.QtGui import QDesktopServices
         q = " ".join(x for x in (self.q_artist.text(), self.q_title.text()) if x)
         QDesktopServices.openUrl(QUrl("https://soundcloud.com/search/sounds?q=" + urllib.parse.quote(q)))
 
@@ -10076,7 +10076,6 @@ class ResearchDialog(QDialog):
                                 + ("" if has else ".\nWithout it only MusicBrainz and iTunes are searched."))
 
     def _token(self):
-        from PySide6.QtWidgets import QInputDialog
         v, ok = QInputDialog.getText(self, "Discogs Token", "Personal access token (discogs.com > Settings > "
                                      "Developers > Generate new token):", text=self.mw.cfg.get("discogs_token", ""))
         if ok:
@@ -10087,7 +10086,6 @@ class ResearchDialog(QDialog):
     def _new_genres(self):
         """1.2 Insert new genres: what the sources call a genre (Discogs styles and genres) that is not in the
         Genre tag list yet: your name for it, tick, Add to Genre Tags."""
-        from PySide6.QtWidgets import QTableWidget, QTableWidgetItem
         sm, cm = genre_maps(self.mw.cfg)
         have = {norm(t).lower() for t in self.mw.cfg["fields"]["genre"]["tags"]}
         found = {}
@@ -10250,7 +10248,6 @@ class GenreMapDialog(QDialog):
 
     def __init__(self, parent, cfg):
         super().__init__(parent)
-        from PySide6.QtWidgets import QTableWidget, QTableWidgetItem, QHeaderView as _H
         self.cfg = cfg
         self.setWindowTitle("Genre mapping")
         self.resize(560, 620)
@@ -10288,7 +10285,6 @@ class GenreMapDialog(QDialog):
         lay.addWidget(bb)
 
     def _add(self):
-        from PySide6.QtWidgets import QTableWidgetItem
         k = self.new_k.text().strip().lower()
         if not k:
             return
@@ -10667,8 +10663,6 @@ class _QualitySignal(QObject):
 
 def funnel_icon(color, count=0):
     """0.9.28: a funnel (filters) for the search box; filled, with a small number, when filters are set."""
-    from PySide6.QtGui import QPolygonF
-    from PySide6.QtCore import QPointF
     ic = QIcon()
     for px in (16, 32, 48):
         k = px / 16.0
@@ -10697,7 +10691,7 @@ def funnel_icon(color, count=0):
 
 # ---- 0.9.29: TagDeck - name, logo (the tag chip winking with its x), window icon, own title bar, About
 APP_NAME = "TagDeck"
-APP_VERSION = "1.2.5"
+APP_VERSION = "1.2.6"
 APP_COPYRIGHT = "\u00A9 2026 Thanasis Karageorgos"
 APP_SLOGAN = "Tag · Crate · Play"
 LOGO_INK = "#C9732F"
@@ -11043,7 +11037,6 @@ class TitleBarMixin:
 
     def _tb_event(self, obj, ev):
         """Menu bar events (called from eventFilter). True = handled."""
-        from PySide6.QtCore import QEvent
         if getattr(self, "_tb", None) is None or obj is not self.menuBar():
             return False
         t = ev.type()
@@ -11119,7 +11112,6 @@ class TitleBarMixin:
         if m.message == 0x0083 and m.wParam:                    # WM_NCCALCSIZE: no caption, no frame
             return True, 0                                      # (maximised: see _tb_margins)
         if m.message == 0x0084:                                 # WM_NCHITTEST
-            from PySide6.QtGui import QCursor
             pos = self.mapFromGlobal(QCursor.pos())
             x, y, w, h = pos.x(), pos.y(), self.width(), self.height()
             if not self.isMaximized() and not self.isFullScreen():
@@ -11420,7 +11412,6 @@ class RangeSlider(QWidget):
             self.set_value(None if self.lo <= self.vmin else self.lo, max(v, self.lo))
 
     def mouseDoubleClickEvent(self, ev):
-        from PySide6.QtWidgets import QInputDialog
         a, b = self.value()
         cur = "" if a is None and b is None else "%s-%s" % ("" if a is None else self._num(a),
                                                             "" if b is None else self._num(b))
@@ -12210,7 +12201,6 @@ class MainWindow(TitleBarMixin, QMainWindow):
 
     # ---- keyboard focus (0.9.11): the track list keeps it; buttons, sliders and combos never take it
     def _keep_focus_on_list(self):
-        from PySide6.QtWidgets import QAbstractButton, QAbstractSlider
         for w in self.findChildren(QAbstractButton) + self.findChildren(QAbstractSlider) + \
                 self.findChildren(QComboBox):
             w.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -12293,7 +12283,6 @@ class MainWindow(TitleBarMixin, QMainWindow):
 
     def changeEvent(self, ev):
         super().changeEvent(ev)
-        from PySide6.QtCore import QEvent
         if ev.type() == QEvent.Type.WindowStateChange and getattr(self, "_tb", None) is not None:
             self._tb.sync()
             self._tb_margins()
@@ -12641,6 +12630,9 @@ class MainWindow(TitleBarMixin, QMainWindow):
         hh.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         hh.customContextMenuRequested.connect(self._header_menu)
         hh.sectionMoved.connect(lambda *_: QTimer.singleShot(0, self._fix_lead_columns))     # 1.2
+        hh.sortIndicatorChanged.connect(self._view_sort_changed)                                    # 1.2.6
+        hh.sectionMoved.connect(lambda *_: self._cols_touched())
+        hh.sectionResized.connect(lambda li, *_: self._cols_touched(li))
         self._reset_columns()
         state = self.cfg.get("header_state")
         if state and self.cfg.get("header_version") == HEADER_VERSION:
@@ -12656,6 +12648,7 @@ class MainWindow(TitleBarMixin, QMainWindow):
             log.info("ignoring column layout saved by an older version")
         self._fix_lead_columns()
         self.cfg["cols_0929"] = True
+        self._apply_sort("all", "all")                # 1.2.6: the window opens on All, with All's sort
         self.row_slider = ScaleSlider(Qt.Orientation.Horizontal)
         self.row_slider.setRange(ROW_MIN, ROW_MAX)
         self.row_slider.setFixedWidth(120)
@@ -12666,7 +12659,6 @@ class MainWindow(TitleBarMixin, QMainWindow):
         rl.setProperty("themeText", True)
         rl.setStyleSheet("color:%s;" % (THEME.get("text_dim", "#7c8492") if not THEME.get("classic") else "#7c8492"))
         sbox = QWidget()                              # 0.9.29: label + slider centred in the status bar
-        from PySide6.QtWidgets import QSizePolicy
         sbox.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         sh = QHBoxLayout(sbox)
         sh.setContentsMargins(0, 0, 6, 0)
@@ -12937,6 +12929,7 @@ class MainWindow(TitleBarMixin, QMainWindow):
         if not show and len(visible) <= 1:
             return
         self.view.setColumnHidden(i, not show)
+        self._cols_touched()                                                   # 1.2.6
         if show and self.view.columnWidth(i) < 20:
             self.view.setColumnWidth(i, COLUMNS[i][3])
 
@@ -13260,6 +13253,8 @@ class MainWindow(TitleBarMixin, QMainWindow):
         read in the background, so a big or slow folder does not freeze the window."""
         crumb("show folder")
         self._fs_want = path
+        self._apply_crate_columns(None)              # 1.2.6: as in the Unsorted folder
+        self._apply_sort("f:" + os.path.normcase(str(path)), "folder")
         known = {os.path.normcase(os.path.abspath(k)) for k in self.model.full_index}
         sig = getattr(self, "_fs_sig", None)
         if sig is None:
@@ -13457,6 +13452,8 @@ class MainWindow(TitleBarMixin, QMainWindow):
         it.setSelected(True)
         self.folders.blockSignals(False)
         folder = it.data(0, Qt.ItemDataRole.UserRole) or self.cfg.get("unsorted_dir", "")
+        self._apply_crate_columns(None)              # 1.2.6: a folder uses the default columns, its own sort
+        self._apply_sort("f:" + os.path.normcase(str(folder)), "folder")
         rows = set(self._unsorted_files_in(folder))
         self.proxy.show_outside = True
         self.proxy.set_positions(None)
@@ -13907,6 +13904,7 @@ class MainWindow(TitleBarMixin, QMainWindow):
         kind, _ = item.data(0, Qt.ItemDataRole.UserRole)
         self.cfg["last_crate"] = self._item_key(item)
         self._apply_crate_columns(item if len(items) == 1 else None)        # 1.2: Manage Columns
+        self._apply_sort(*self._sort_key_of(item, items))                    # 1.2.6: its own sort
         if any(CrateTree.kind(x) == "all" for x in items):
             kind = "all"
         if kind == "all":
@@ -13947,8 +13945,6 @@ class MainWindow(TitleBarMixin, QMainWindow):
                     positions[r] = len(positions)
         self.proxy.set_positions(positions)
         self.proxy.set_allowed(rows)
-        if positions is not None and self.view.horizontalHeader().sortIndicatorSection() < 0:
-            self.view.sortByColumn(NUM_COL, Qt.SortOrder.AscendingOrder)
         name = item.text(0).replace("  ⚠", "")
         if len(items) > 1:
             kind = "several"
@@ -14249,6 +14245,8 @@ class MainWindow(TitleBarMixin, QMainWindow):
         want = own or self.cfg.get("header_state") or ""
         self._layout_cfg_header()                       # what was shown is kept first
         self._cols_key = key if own else None
+        self._cols_cur = key                            # 1.2.6: the crate on show (own columns or not)
+        self._cols_dirty = False
         if want and want != self._header_b64():
             self._restoring_cols = True
             try:
@@ -14262,11 +14260,62 @@ class MainWindow(TitleBarMixin, QMainWindow):
             finally:
                 self._restoring_cols = False
 
+    def _cols_touched(self, li=None):
+        """1.2.6: you changed a column (width, order, shown) - not the program (restoring, the cover column)."""
+        if getattr(self, "_restoring_cols", False) or getattr(self, "_restoring_sort", False):
+            return
+        if li is not None and (li == COVER_COL or COL_KEYS[li] in LEAD_COLS):
+            return
+        self._cols_dirty = True
+
+    def _sort_key_of(self, item, items):
+        if item is None or len(items) != 1:
+            return ("several", "several") if items else ("all", "all")
+        kind = CrateTree.kind(item)
+        if kind == "all":
+            return "all", "all"
+        k = self._cols_key_of(item)
+        kind = "smart" if self._is_twin(item) else kind          # a twin shares its smart crate's sort
+        return ("c:%s" % (k,), kind) if k else ("all", "all")
+
+    def _apply_sort(self, key, kind):
+        """1.2.6: show the sort this crate / All / folder had. Never sorted: a normal crate in its own order (#),
+        anything else as All."""
+        self._sort_key = None
+        cs = self.cfg.get("view_sorts") or {}
+        s_ = cs.get(key)
+        if s_ is None and kind == "crate":
+            s_ = [COL_KEYS[NUM_COL], 0]
+        if s_ is None and key != "all":
+            s_ = cs.get("all")
+        col = COL_KEYS.index(s_[0]) if s_ and s_[0] in COL_KEYS else -1
+        order = Qt.SortOrder.DescendingOrder if s_ and s_[1] else Qt.SortOrder.AscendingOrder
+        hh = self.view.horizontalHeader()
+        if (hh.sortIndicatorSection(), hh.sortIndicatorOrder()) != (col, order) or col < 0:
+            self._restoring_sort = True
+            try:
+                self.view.sortByColumn(col, order)
+            finally:
+                self._restoring_sort = False
+        self._sort_key = key
+
+    def _view_sort_changed(self, col, order):
+        if getattr(self, "_restoring_sort", False) or getattr(self, "_restoring_cols", False):
+            return
+        key = getattr(self, "_sort_key", None)
+        if not key:
+            return
+        self.cfg.setdefault("view_sorts", {})[key] = [
+            COL_KEYS[col] if 0 <= col < len(COL_KEYS) else "", 1 if order == Qt.SortOrder.DescendingOrder else 0]
+
     def _layout_cfg_header(self):
         if getattr(self, "_restoring_cols", False):
             return
         st_ = self._header_b64()
         key = getattr(self, "_cols_key", None)
+        cur = getattr(self, "_cols_cur", None)
+        if not key and cur and getattr(self, "_cols_dirty", False) and self.cfg.get("cols_per_crate"):
+            key = self._cols_key = cur                  # 1.2.6: you changed the columns here: they become its own
         if key:
             self.cfg.setdefault("crate_columns", {})[key] = st_
         else:
@@ -15279,7 +15328,6 @@ class MainWindow(TitleBarMixin, QMainWindow):
         parts = self._item_parts(item)
         ops = self._crate_ops()
         if kind == "crate" and mode is None:
-            from PySide6.QtWidgets import QRadioButton
             name = numbered_name(parts[-1], ops._taken(parts[:-1]))
             try:
                 n = len(CrateFile(own.read_bytes()).track_payloads())
@@ -15313,7 +15361,6 @@ class MainWindow(TitleBarMixin, QMainWindow):
             dlg = QDialog(self)
             dlg.setWindowTitle("Duplicate \"%s\"" % parts[-1])
             v = QVBoxLayout(dlg)
-            from PySide6.QtWidgets import QRadioButton
             name = numbered_name(parts[-1], ops._taken(parts[:-1]))
             r1 = QRadioButton("Smart crate copy \"%s\" (same rules)" % name.replace("&", "&&"))
             r2 = QRadioButton("Normal crate \"%s\" with the %d tracks it shows now" % (name.replace("&", "&&"), len(rows)))
@@ -15634,7 +15681,6 @@ class MainWindow(TitleBarMixin, QMainWindow):
             return False
         n = len(rows)
         if ask:
-            from PySide6.QtWidgets import QCheckBox as _CB
             box = QMessageBox(self)
             box.setIcon(QMessageBox.Icon.Warning)
             box.setWindowTitle("Delete from computer")
@@ -15654,7 +15700,6 @@ class MainWindow(TitleBarMixin, QMainWindow):
         if not self._serato_closed():
             return False
         self._stop_if_playing(rows)
-        from PySide6.QtCore import QFile
         trashed, failed = [], []
         for r in rows:
             path = self.model.tracks[r]["full"]
@@ -15872,15 +15917,19 @@ class MainWindow(TitleBarMixin, QMainWindow):
             front = [r for r in have if find_tag(parse(self.model.tracks[r][f], vocab)[0], label) > 0]
             back = [r for r in have if find_tag(parse(self.model.tracks[r][f], vocab)[0], label) <
                     len(parse(self.model.tracks[r][f], vocab)[0]) - 1]
-            a = menu.addAction("Bring \"%s\" to Front%s" % (shown, cnt(len(front))))
-            a.setEnabled(bool(front))
-            a.triggered.connect(lambda _=False, tt=label, rr=front: self.bring_to_front(rr, f, tt))
-            a = menu.addAction("Send \"%s\" to Back%s" % (shown, cnt(len(back))))
-            a.setEnabled(bool(back))
-            a.triggered.connect(lambda _=False, tt=label, rr=back: self.send_to_back(rr, f, tt))
+            if front:                                # 1.2.6: only when it is not first already
+                a = menu.addAction("Bring \"%s\" to Front%s" % (shown, cnt(len(front))))
+                a.triggered.connect(lambda _=False, tt=label, rr=front: self.bring_to_front(rr, f, tt))
+            if back:                                 # 1.2.6: only when it is not last already
+                a = menu.addAction("Send \"%s\" to Back%s" % (shown, cnt(len(back))))
+                a.triggered.connect(lambda _=False, tt=label, rr=back: self.send_to_back(rr, f, tt))
             self._replace_menu(menu, f, label, rows)
             menu.addAction("Rename \"%s\"..." % shown).triggered.connect(        # 1.2.5: here, not Edit lists
                 lambda _=False, tt=label: self.chip_rename(f, tt))
+            menu.addAction("Edit Tag...").triggered.connect(                    # 1.2.6: Edit lists, on this tag
+                lambda _=False, tt=label: self.edit_tag_lists((f, tt)))
+            menu.addAction("Merge \"%s\" with..." % shown).triggered.connect(     # 1.2.6: listed or grey
+                lambda _=False, tt=label: self.chip_merge(f, tt))
             menu.addSeparator()
             menu.addAction("Remove \"%s\"..." % shown).triggered.connect(         # 1.2.5: asks from where
                 lambda _=False, tt=label: self.chip_remove(row, rows, f, tt))
@@ -15901,11 +15950,49 @@ class MainWindow(TitleBarMixin, QMainWindow):
         return [r for r, t in enumerate(self.model.tracks) if not t.get("gone") and t[f] and
                 find_tag(parse(t[f], vocab)[0], tag) >= 0]
 
-    def chip_rename(self, f, old):
+    def chip_merge(self, f, old):
+        """1.2.6: Merge a tag (in the list or a grey chip) into another one: every track, the list, the hotkeys
+        (and the smart crates, asked). One Undo step."""
+        crumb("chip_merge")
+        fc = self.cfg["fields"][f]
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Merge tags")
+        v = QVBoxLayout(dlg)
+        v.addWidget(QLabel("Merge \"%s\" into:" % old))
+        name = QComboBox()
+        name.setEditable(True)
+        name.addItems(sort_tags([t for t in fc["tags"] if t.strip().lower() != old.strip().lower()]))
+        name.setCurrentIndex(-1)
+        name.setEditText("")
+        name.lineEdit().setPlaceholderText("a tag of the %s list, or a new name" % fc["name"])
+        v.addWidget(name)
+        n = len(self._tag_rows(f, old))
+        note = QLabel("%d track%s with \"%s\" get the other name (once). Undo takes it back."
+                      % (n, "" if n == 1 else "s", old))
+        note.setWordWrap(True)
+        v.addWidget(note)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        v.addWidget(bb)
+        self._last_dialog = dlg
+        if not dlg.exec():
+            return
+        new = name.currentText().strip()
+        if not new or new.lower() == old.strip().lower():
+            return
+        if any(c in new for c in ",;|"):
+            QMessageBox.warning(self, "Merge tags", "A tag cannot contain , ; or |")
+            return
+        self.chip_rename(f, old, new)
+
+    def chip_rename(self, f, old, new=None):
         """1.2.5: Rename a tag from its chip: the list, every track, the hotkeys (and the smart crates, asked);
-        a name already in the list merges the two. One Undo step."""
+        a name already in the list merges the two. One Undo step. 1.2.6: new given = merge, no questions."""
         crumb("chip_rename")
         fc = self.cfg["fields"][f]
+        if new is not None:
+            return self._do_rename(f, old, new, ask=False)
         n = len(self._tag_rows(f, old))
         dlg = QDialog(self)
         dlg.setWindowTitle("Rename tag")
@@ -15936,11 +16023,15 @@ class MainWindow(TitleBarMixin, QMainWindow):
         new = ed.text().strip()
         if not new or new == old:
             return
+        return self._do_rename(f, old, new, ask=True)
+
+    def _do_rename(self, f, old, new, ask=True):
+        fc = self.cfg["fields"][f]
         tags = fc["tags"]
         low = {t.strip().lower(): t for t in tags}
         exist = low.get(new.lower()) if new.lower() != old.strip().lower() else None
         if exist is not None:
-            if QMessageBox.question(self, "Rename tag", "\"%s\" is already in the %s list.\n\nMerge \"%s\" into "
+            if ask and QMessageBox.question(self, "Rename tag", "\"%s\" is already in the %s list.\n\nMerge \"%s\" into "
                                     "\"%s\"? Tracks with both keep one." % (exist, fc["name"], old, exist)) != \
                     QMessageBox.StandardButton.Yes:
                 return
@@ -15972,7 +16063,6 @@ class MainWindow(TitleBarMixin, QMainWindow):
         dlg = QDialog(self)
         dlg.setWindowTitle("Remove \"%s\"" % tag)
         v = QVBoxLayout(dlg)
-        from PySide6.QtWidgets import QRadioButton
         r1 = QRadioButton("From this track only")
         r2 = QRadioButton("From the %d selected tracks" % len(sel))
         r3 = QRadioButton("From all %d tracks that have it" % len(every))
@@ -16382,13 +16472,39 @@ class MainWindow(TitleBarMixin, QMainWindow):
         for tag in sort_tags(self.cfg["fields"][f]["tags"]):
             if tag.strip().lower() == old.strip().lower():
                 continue
-            sm.addAction(tag).triggered.connect(lambda _=False, t=tag: self.replace_tag(rows, f, old, t))
+            sm.addAction(tag).triggered.connect(lambda _=False, t=tag: self._replace_scoped(rows, f, old, t))
         if sm.actions():
             sm.addSeparator()
         sm.addAction("Another tag...").triggered.connect(lambda: self._replace_new(rows, f, old))
 
+    def _ask_replace_scope(self, rows, f, old, new):
+        """1.2.6: Replace on this track / the selected tracks / every track that has the tag. -> rows or None."""
+        every = self._tag_rows(f, old)
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Replace \"%s\" with \"%s\"" % (old, new))
+        v = QVBoxLayout(dlg)
+        r1 = QRadioButton("On this track only" if len(rows) == 1 else
+                          "On the %d selected tracks (the ones without it get \"%s\")" % (len(rows), new))
+        r3 = QRadioButton("On all %d tracks that have \"%s\"" % (len(every), old))
+        r1.setChecked(True)
+        v.addWidget(r1)
+        v.addWidget(r3)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        bb.addButton("Replace", QDialogButtonBox.ButtonRole.AcceptRole)
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        v.addWidget(bb)
+        self._last_dialog = dlg
+        if not dlg.exec():
+            return None
+        return every if r3.isChecked() else list(rows)
+
+    def _replace_scoped(self, rows, f, old, new):
+        target = self._ask_replace_scope(rows, f, old, new)
+        if target is not None:
+            self.replace_tag(target, f, old, new)
+
     def _replace_new(self, rows, f, old):
-        from PySide6.QtWidgets import QInputDialog
         name = self.cfg["fields"][f]["name"]
         while True:
             v, ok = QInputDialog.getText(self, "Replace tag", "Replace \"%s\" with (a new %s tag, it is added to the "
@@ -16402,6 +16518,10 @@ class MainWindow(TitleBarMixin, QMainWindow):
             break
         tags = self.cfg["fields"][f]["tags"]
         same = [t for t in tags if t.lower() == v.lower()]
+        target = self._ask_replace_scope(rows, f, old, same[0] if same else v)       # 1.2.6
+        if target is None:
+            return False
+        rows = target
         if same:
             v = same[0]
         else:
@@ -17210,7 +17330,6 @@ class MainWindow(TitleBarMixin, QMainWindow):
         if not LOG_PATH.exists():
             QMessageBox.information(self, "Debug log", "No log yet: %s" % LOG_PATH)
             return
-        from PySide6.QtGui import QDesktopServices
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(LOG_PATH)))
 
     def play_selected(self):
@@ -17513,7 +17632,6 @@ class MainWindow(TitleBarMixin, QMainWindow):
         pa = QPainter(out)
         pa.setRenderHint(QPainter.RenderHint.Antialiasing)
         pa.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        from PySide6.QtGui import QPainterPath
         path = QPainterPath()
         rad = 0 if THEME.get("classic") else 9.0 * dpr          # the box has 10 px corners, 1 px border
         path.addRoundedRect(QRectF(0, 0, px, px), rad, rad)
@@ -17538,7 +17656,7 @@ class MainWindow(TitleBarMixin, QMainWindow):
             self.cover_lbl.setPixmap(pm)
 
     # ---- dialogs
-    def edit_tag_lists(self, focus=None, field=None):
+    def edit_tag_lists(self, focus=None, field=None, merge=False):
         crumb("edit_tag_lists")
         dlg = TagListDialog(self, self.cfg, self.model, self.apply_tag_list_ops)
         if field in dlg.lists and not focus:
@@ -17546,13 +17664,22 @@ class MainWindow(TitleBarMixin, QMainWindow):
         if focus:                                    # 1.2: Edit Tag on a chip: that field, that tag, its editor
             f, tag = focus
             lw = dlg.lists.get(f)
+            if merge and (lw is None or not any((lw.item(k).data(Qt.ItemDataRole.UserRole) or lw.item(k).text())
+                                                .strip().lower() == tag.strip().lower() for k in range(lw.count()))):
+                QMessageBox.information(self, "Merge tags", "\"%s\" is not in the %s list (a grey chip). Add it "
+                                        "first: right-click it > Add to the list." % (
+                                            tag, self.cfg["fields"][f]["name"]))
+                return
             if lw is not None:
                 dlg.tabs.setCurrentIndex(list(dlg.lists).index(f))
                 for k in range(lw.count()):
                     if (lw.item(k).data(Qt.ItemDataRole.UserRole) or lw.item(k).text()).strip().lower() == \
                             tag.strip().lower():
                         lw.setCurrentRow(k)
-                        QTimer.singleShot(0, lambda w=lw: dlg._edit(w))
+                        lw.scrollToItem(lw.item(k))
+                        if merge:                    # 1.2.6: Merge with... on a chip: the merge window, then apply
+                            QTimer.singleShot(0, lambda w=lw, ff=f: dlg.accept() if dlg._merge(ff, w) else
+                                              dlg.reject())
                         break
         self._last_dialog = dlg
         dlg.exec()
@@ -17575,6 +17702,8 @@ class MainWindow(TitleBarMixin, QMainWindow):
                         raw = remove_tag(raw, tag, voc)
                     for tag in reversed(op.get("fronts", [])):      # 0.9.22 Bring to front
                         raw = tag_to_front(raw, tag, voc)
+                    for tag in op.get("backs", []):                 # 1.2.6 Send to back
+                        raw = tag_to_back(raw, tag, voc)
                     if raw != t[f]:
                         self.model.set_raw(r, f, raw)
                         changed += 1
@@ -17599,7 +17728,6 @@ class MainWindow(TitleBarMixin, QMainWindow):
     # ---- 0.9.20: every text of the window can be renamed (Settings > Appearance > Texts)
     def _text_targets(self):
         """[(object, kind)] whose text can be renamed: menus, buttons, search boxes, labels marked static."""
-        from PySide6.QtWidgets import QAbstractButton
         out = []
 
         def walk(menu):
@@ -17672,7 +17800,6 @@ class MainWindow(TitleBarMixin, QMainWindow):
         self.btn_play.setIconSize(QSize(int(ps * 0.45), int(ps * 0.45)))
         glow = int(THEME.get("glow", 14))                 # 0.9.21: a soft glow around the play button
         if glow > 0:
-            from PySide6.QtWidgets import QGraphicsDropShadowEffect
             fx = QGraphicsDropShadowEffect(self.btn_play)
             c = QColor(THEME.get("accent", "#7df9ff"))
             c.setAlpha(170)
@@ -18177,7 +18304,6 @@ class MainWindow(TitleBarMixin, QMainWindow):
         if not found:
             QMessageBox.information(self, "Comments", "No comment with several values was found.")
             return False
-        from PySide6.QtWidgets import QRadioButton
         dlg = QDialog(self)
         dlg.setWindowTitle("Comments with several values")
         dlg.resize(760, 460)
@@ -18643,7 +18769,6 @@ def open_themes_folder():
     if os.name == "nt":
         os.startfile(str(THEMES_DIR))
     else:
-        from PySide6.QtGui import QDesktopServices
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(THEMES_DIR)))
 
 
@@ -18706,7 +18831,6 @@ def mix_color(a, b, f):
 
 
 def first_font(families):
-    from PySide6.QtGui import QFontDatabase
     have = {f.lower(): f for f in QFontDatabase.families()}
     for f in families or []:
         if f.lower() in have:
@@ -18751,7 +18875,6 @@ TEXTURE_MODES = [("fill", "Fill"), ("fit", "Fit"), ("stretch", "Stretch"), ("til
 
 def image_filter():
     """0.9.21: every picture type Qt can read here (png, jpg, webp, gif, bmp, tif, svg, ico...)."""
-    from PySide6.QtGui import QImageReader
     exts = sorted({bytes(f).decode("ascii", "ignore").lower() for f in QImageReader.supportedImageFormats()}
                   | {"svg", "png", "jpg", "jpeg", "bmp"})
     exts = [e for e in exts if e and e.isalnum()]
@@ -18762,7 +18885,6 @@ def load_picture(path, max_side=3000, natural=False):
     """A picture as a QImage, decoded at most max_side pixels long (a 6000 px photo is not kept whole in
     memory). SVG is drawn at max_side, or at its own size when natural (a pattern to tile).
     -> None if it cannot be read."""
-    from PySide6.QtGui import QImageReader
     try:
         if str(path).lower().endswith((".svg", ".svgz")):
             from PySide6.QtSvg import QSvgRenderer
@@ -18851,7 +18973,6 @@ class BgWidget(QWidget):
         self._pm_size = None
         self._fast = False
         self._mode, self._opacity = "tile", 1.0
-        from PySide6.QtCore import QTimer as _T
         self._smooth = _T(self)
         self._smooth.setSingleShot(True)
         self._smooth.setInterval(150)
@@ -18893,7 +19014,6 @@ class BgWidget(QWidget):
         self.update()
 
     def _render(self):
-        from PySide6.QtCore import QRect as _R
         size = self.size()
         pm = QPixmap(size)
         pm.fill(QColor(0, 0, 0, 0))
@@ -18933,8 +19053,6 @@ def make_arrows(t):
             pa.setRenderHint(QPainter.RenderHint.Antialiasing)
             pa.setPen(Qt.PenStyle.NoPen)
             pa.setBrush(QColor(t.get("text_dim", "#8a94a8")))
-            from PySide6.QtGui import QPolygonF
-            from PySide6.QtCore import QPointF
             pa.drawPolygon(QPolygonF([QPointF(x, y) for x, y in pts]))
             pa.end()
             f = folder / ("_arrow_%s.png" % name)
@@ -18946,7 +19064,6 @@ def make_arrows(t):
         pa.setRenderHint(QPainter.RenderHint.Antialiasing)
         pa.setPen(QPen(QColor("#0b0d12"), 4.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
                        Qt.PenJoinStyle.RoundJoin))
-        from PySide6.QtCore import QPointF as _P
         pa.drawPolyline([_P(8, 17), _P(14, 23), _P(25, 10)])
         pa.end()
         f = folder / "_check.png"
@@ -19115,7 +19232,6 @@ _DEFAULT_FONT = []
 
 def apply_theme(app, name):
     """Style, palette, fonts of a theme for the whole program. -> the theme dict (also THEME)."""
-    from PySide6.QtGui import QFontDatabase
     crumb("apply_theme")
     if not _DEFAULT_FONT:
         _DEFAULT_FONT.extend([app.font().family(), app.font().pointSizeF()])
@@ -19734,7 +19850,6 @@ def smoke_test(app, win):
 
 def write_icon_file(path):
     """0.9.29: the app icon as a Windows .ico (PNG images 16-256 px) for the .exe (install_update.bat)."""
-    from PySide6.QtCore import QBuffer, QIODevice
     pngs = []
     for px in (16, 20, 24, 32, 40, 48, 64, 128, 256):
         buf = QBuffer()

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TagDeck 1.2.6 - Tag · Crate · Play
+TagDeck 1.2.7 - Tag · Crate · Play
 © 2026 Thanasis Karageorgos
 
 This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
@@ -205,6 +205,10 @@ A library tool for DJs who use Serato DJ (was "Serato Tagger" up to 0.9.28). Not
     a folder uses the default columns. Settings > Remember Columns Per Crate. Chip menu: Edit <Field> Tags, Merge
     with..., Replace asks this / the selected / all tracks; Bring to Front / Send to Back only when it moves the tag.
     Merge works on one tag. PySide imports at the top (Settings and dialogs open faster).
+  * 1.2.7: Chips are picked one by one (Ctrl+click picks that chip of that track); right-click > Select > In this
+    crate / In the whole library. Right-click outside the picked chips picks only that chip. The chip commands work on
+    the picked chips: Bring to Front, Send to Back, Replace with, Remove (the picked chips or every track with these
+    tags). "Remove Selection..." is gone.
   * Diagnostics go to tagdeck_debug.log next to this script (or the .exe).
 
 Setup (Windows)
@@ -751,6 +755,12 @@ def field_front(cfg, f):
     if "front" in fc:
         return bool(fc["front"])
     return f in ("g", "c") and bool(cfg.get("tags_front", True))
+
+
+def _src_row(idx):
+    """1.2.7: the library row of a (proxy) index."""
+    m = idx.model()
+    return m.mapToSource(idx).row() if hasattr(m, "mapToSource") else idx.row()
 
 
 def tag_to_back(raw, tag, vocab):
@@ -5351,7 +5361,7 @@ class QualityDelegate(QStyledItemDelegate):
             option.palette.setColor(QPalette.ColorRole.HighlightedText, c)
 
 
-CHIP_SEL = {}          # 1.2.3: chips picked with Ctrl+click: (field, tag lower) -> tag
+CHIP_SEL = {}          # 1.2.7: picked chips, one per track: (track row, field, tag lower) -> tag
 
 
 class ChipDelegate(QStyledItemDelegate):
@@ -5483,9 +5493,10 @@ class ChipDelegate(QStyledItemDelegate):
         style = opt.widget.style() if opt.widget else QApplication.style()
         style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
-        self.paint_chips(painter, option.rect, index.data(TOKENS_ROLE) or [], option.font, selected)
+        self.paint_chips(painter, option.rect, index.data(TOKENS_ROLE) or [], option.font, selected,
+                         row=_src_row(index) if CHIP_SEL else None)
 
-    def paint_chips(self, painter, rect, toks, font, selected=False):
+    def paint_chips(self, painter, rect, toks, font, selected=False, row=None):
         """0.9.26: the chips of one field in a rectangle (the track list and the Research window)."""
         chips, plus, truncated, endx, cfont = self.layout(rect, toks, font)
         painter.save()
@@ -5506,7 +5517,7 @@ class ChipDelegate(QStyledItemDelegate):
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawRoundedRect(r, 4, 4)
                 fg = QColor(200, 204, 212) if selected else QColor(170, 175, 185)
-            if i < len(toks) and (self.f, toks[i][0].strip().lower()) in CHIP_SEL:   # 1.2.3: picked with Ctrl
+            if row is not None and i < len(toks) and (row, self.f, toks[i][0].strip().lower()) in CHIP_SEL:
                 painter.setPen(QPen(QColor(THEME.get("accent", LOGO_INK)).lighter(130), 2.4))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawRoundedRect(QRectF(r).adjusted(-1.5, -1.5, 1.5, 1.5), 5, 5)
@@ -5601,7 +5612,9 @@ class ChipPopup(QFrame):
                    self.mw.cfg["fields"][self.f]["name"])
         p.end()
         p = QPainter(self)
-        self.dg.paint_chips(p, self._area(), self._toks(), self.mw.view.font())
+        ix_ = self._cell()
+        self.dg.paint_chips(p, self._area(), self._toks(), self.mw.view.font(),
+                            row=_src_row(ix_) if (CHIP_SEL and ix_.isValid()) else None)
         p.end()
 
     def _hit(self, pos):
@@ -10691,7 +10704,7 @@ def funnel_icon(color, count=0):
 
 # ---- 0.9.29: TagDeck - name, logo (the tag chip winking with its x), window icon, own title bar, About
 APP_NAME = "TagDeck"
-APP_VERSION = "1.2.6"
+APP_VERSION = "1.2.7"
 APP_COPYRIGHT = "\u00A9 2026 Thanasis Karageorgos"
 APP_SLOGAN = "Tag · Crate · Play"
 LOGO_INK = "#C9732F"
@@ -15904,36 +15917,47 @@ class MainWindow(TitleBarMixin, QMainWindow):
 
         def cnt(n):
             return " (%d tracks)" % n if n > 1 else ""
-        self._picked_menu(menu)                      # 1.2.3
+
+        def cntc(n):
+            return " (%d chips)" % n if n > 1 else ""
         if 0 <= ci < len(dtoks):
             label = dtoks[ci][0].strip()
+            key = (row, f, label.lower())
+            if key not in CHIP_SEL:                  # 1.2.7: a chip outside the selection: only this one, lit
+                CHIP_SEL.clear()
+                CHIP_SEL[key] = label
+                self.view.viewport().update()
             shown = label if len(label) < 40 else label[:37] + "..."
-            if label.lower() not in {x.strip().lower() for x in self.cfg["fields"][f]["tags"]}:
+            tags = self._picked_tags()
+            what = ("\"%s\"" % shown) if len(tags) == 1 else "%d chips" % len(CHIP_SEL)
+            self._picked_menu(menu)
+            if label.lower() not in {x.strip().lower() for x in self.cfg["fields"][f]["tags"]} and len(tags) == 1:
                 a = menu.addAction("+  Add \"%s\" to the %s list" % (
                     shown, self.cfg["fields"][f]["name"]))                  # 1.2.3: a grey chip becomes a tag
-                a.triggered.connect(lambda _=False, tt=label: self.add_to_tag_list(f, [tt]))
+                a.triggered.connect(lambda _=False, tt=label: (self.add_to_tag_list(f, [tt]), self.chip_clear()))
                 menu.addSeparator()
-            have = [r for r in rows if find_tag(parse(self.model.tracks[r][f], vocab)[0], label) >= 0]
-            front = [r for r in have if find_tag(parse(self.model.tracks[r][f], vocab)[0], label) > 0]
-            back = [r for r in have if find_tag(parse(self.model.tracks[r][f], vocab)[0], label) <
-                    len(parse(self.model.tracks[r][f], vocab)[0]) - 1]
-            if front:                                # 1.2.6: only when it is not first already
-                a = menu.addAction("Bring \"%s\" to Front%s" % (shown, cnt(len(front))))
-                a.triggered.connect(lambda _=False, tt=label, rr=front: self.bring_to_front(rr, f, tt))
-            if back:                                 # 1.2.6: only when it is not last already
-                a = menu.addAction("Send \"%s\" to Back%s" % (shown, cnt(len(back))))
-                a.triggered.connect(lambda _=False, tt=label, rr=back: self.send_to_back(rr, f, tt))
-            self._replace_menu(menu, f, label, rows)
-            menu.addAction("Rename \"%s\"..." % shown).triggered.connect(        # 1.2.5: here, not Edit lists
+            selm = menu.addMenu("Select \"%s\"" % shown)                    # 1.2.7
+            selm.addAction("In this crate").triggered.connect(lambda _=False, tt=label: self.chip_select(f, tt, "crate"))
+            selm.addAction("In the whole library").triggered.connect(
+                lambda _=False, tt=label: self.chip_select(f, tt, "library"))
+            front, back = self._picked_moves(False), self._picked_moves(True)
+            if front:                                # 1.2.6: only when it moves a tag
+                menu.addAction("Bring %s to Front%s" % (what, cntc(len(front)))).triggered.connect(
+                    lambda _=False, ii=front: self.chip_ops("front", inst=ii))
+            if back:
+                menu.addAction("Send %s to Back%s" % (what, cntc(len(back)))).triggered.connect(
+                    lambda _=False, ii=back: self.chip_ops("back", inst=ii))
+            self._picked_replace_menu(menu)
+            menu.addAction("Rename \"%s\"..." % shown).triggered.connect(        # 1.2.5: every track
                 lambda _=False, tt=label: self.chip_rename(f, tt))
             menu.addAction("Edit Tag...").triggered.connect(                    # 1.2.6: Edit lists, on this tag
                 lambda _=False, tt=label: self.edit_tag_lists((f, tt)))
             menu.addAction("Merge \"%s\" with..." % shown).triggered.connect(     # 1.2.6: listed or grey
                 lambda _=False, tt=label: self.chip_merge(f, tt))
             menu.addSeparator()
-            menu.addAction("Remove \"%s\"..." % shown).triggered.connect(         # 1.2.5: asks from where
-                lambda _=False, tt=label: self.chip_remove(row, rows, f, tt))
-        menu.addAction("Remove Selection...").triggered.connect(lambda: self.remove_from_selection(rows, f))
+            menu.addAction("Remove %s..." % what).triggered.connect(self.chip_remove_picked)   # 1.2.7
+        else:
+            self._picked_menu(menu)
         if f == "c" and len(rows) <= 30:             # 1.2.3: a comment with several values (written by another tool)
             multi = [r for r in rows if os.path.exists(self.model.tracks[r]["full"]) and
                      comm_values(self.model.tracks[r]["full"])]
@@ -16130,12 +16154,13 @@ class MainWindow(TitleBarMixin, QMainWindow):
 
     # ---- 1.2.3: chips picked with Ctrl+click (from any field): a smart crate from them, or into the tag lists
     def chip_toggle(self, idx, ci):
+        """1.2.7: Ctrl+click picks this chip of this track only."""
         toks = idx.data(TOKENS_ROLE) or []
         if not 0 <= ci < len(toks):
             return
         f = FIELD_OF_COL[idx.column()]
         tag = toks[ci][0].strip()
-        key = (f, tag.lower())
+        key = (_src_row(idx), f, tag.lower())
         if key in CHIP_SEL:
             del CHIP_SEL[key]
         else:
@@ -16150,12 +16175,148 @@ class MainWindow(TitleBarMixin, QMainWindow):
             CHIP_SEL.clear()
             self.view.viewport().update()
 
+    def _picked_tags(self):
+        """1.2.7: the different tags among the picked chips: {(field, tag lower): tag}."""
+        return {(f, low): t for (_, f, low), t in CHIP_SEL.items()}
+
+    def chip_select(self, f, tag, where):
+        """1.2.7: pick every chip "tag" of field f in the list on show ("crate") or in the library."""
+        rows = [self.proxy.mapToSource(self.proxy.index(i, 0)).row() for i in range(self.proxy.rowCount())] \
+            if where == "crate" else range(len(self.model.tracks))
+        vocab = self.model.vocab(f)
+        n = 0
+        for r in rows:
+            t = self.model.tracks[r]
+            if t.get("gone") or not t[f]:
+                continue
+            if find_tag(parse(t[f], vocab)[0], tag) >= 0:
+                CHIP_SEL[(r, f, tag.lower())] = tag
+                n += 1
+        self.view.viewport().update()
+        self.statusBar().showMessage("%d chip%s picked: \"%s\" %s" % (
+            len(CHIP_SEL), "" if len(CHIP_SEL) == 1 else "s", tag,
+            "in this list" if where == "crate" else "in the whole library"), 8000)
+
+    def _picked_moves(self, back):
+        """The picked chips that Bring to Front (back=False) / Send to Back would move."""
+        out = []
+        for (r, f, low), t in CHIP_SEL.items():
+            if not 0 <= r < len(self.model.tracks):
+                continue
+            toks = parse(self.model.tracks[r][f], self.model.vocab(f))[0]
+            k = find_tag(toks, t)
+            if k >= 0 and ((k < len(toks) - 1) if back else (k > 0)):
+                out.append((r, f, t))
+        return out
+
+    def chip_ops(self, kind, new=None, inst=None):
+        """1.2.7: Bring to Front / Send to Back / Remove / Replace on the picked chips (or inst); one Undo step."""
+        crumb("chip_ops " + kind)
+        inst = list(inst) if inst is not None else [(r, f, t) for (r, f, _), t in CHIP_SEL.items()]
+        rows_done = set()
+        self.model.begin_group()
+        try:
+            for r, f, t in inst:
+                if not 0 <= r < len(self.model.tracks):
+                    continue
+                vocab = self.model.vocab(f)
+                raw = self.model.tracks[r][f]
+                if kind == "front":
+                    nr = tag_to_front(raw, t, vocab)
+                elif kind == "back":
+                    nr = tag_to_back(raw, t, vocab)
+                elif kind == "remove":
+                    nr = remove_tag(raw, t, vocab)
+                else:
+                    nr = rename_tag(raw, t, new, vocab)
+                if nr != raw:
+                    self.model.set_raw(r, f, nr)
+                    rows_done.add(r)
+        finally:
+            self.model.end_group()
+        if kind in ("remove", "replace"):
+            self.chip_clear()
+        else:
+            self.view.viewport().update()
+        what = {"front": "Brought to front", "back": "Sent to back", "remove": "Removed",
+                "replace": "Replaced with \"%s\"" % new}[kind]
+        self.statusBar().showMessage("%s: %d chip%s in %d track%s (pending; Ctrl+Z undoes it)" % (
+            what, len(inst), "" if len(inst) == 1 else "s", len(rows_done), "" if len(rows_done) == 1 else "s"), 8000)
+        return bool(rows_done)
+
+    def chip_remove_picked(self):
+        """1.2.7: Remove: the picked chips, or every track that has these tags."""
+        tags = self._picked_tags()
+        every = set()
+        for (f, _), t in tags.items():
+            every |= {(r, f, t) for r in self._tag_rows(f, t)}
+        n = len(CHIP_SEL)
+        dlg = QDialog(self)
+        names = ", ".join("\"%s\"" % t for t in list(tags.values())[:4]) + (" ..." if len(tags) > 4 else "")
+        dlg.setWindowTitle("Remove %s" % names)
+        v = QVBoxLayout(dlg)
+        r1 = QRadioButton("The selected chip%s (%d)" % ("" if n == 1 else "s", n))
+        r2 = QRadioButton("Every track that has %s (%d)" % (
+            "it" if len(tags) == 1 else "these tags", len({r for r, _, _ in every})))
+        r1.setChecked(True)
+        v.addWidget(r1)
+        v.addWidget(r2)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        bb.addButton("Remove", QDialogButtonBox.ButtonRole.AcceptRole)
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        v.addWidget(bb)
+        self._last_dialog = dlg
+        if not dlg.exec():
+            return False
+        return self.chip_ops("remove", inst=every if r2.isChecked() else None)
+
+    def _picked_replace_menu(self, menu):
+        """1.2.7: Replace the picked chips (all of one field) with a tag of the list or a new one."""
+        fs = {f for (_, f, _) in CHIP_SEL}
+        if len(fs) != 1:
+            return
+        f = fs.pop()
+        olds = {low for (_, _, low) in CHIP_SEL}
+        sm = menu.addMenu("Replace with")
+        for tag in sort_tags(self.cfg["fields"][f]["tags"]):
+            if tag.strip().lower() in olds:
+                continue
+            sm.addAction(tag).triggered.connect(lambda _=False, t=tag: self.chip_ops("replace", t))
+        if sm.actions():
+            sm.addSeparator()
+        sm.addAction("Another tag...").triggered.connect(lambda: self._picked_replace_new(f))
+
+    def _picked_replace_new(self, f):
+        name = self.cfg["fields"][f]["name"]
+        while True:
+            v, ok = QInputDialog.getText(self, "Replace", "Replace with (a new %s tag, it is added to the list):"
+                                         % name)
+            v = (v or "").strip()
+            if not ok or not v:
+                return False
+            if any(c in v for c in ",;|"):
+                QMessageBox.warning(self, "Replace", "A tag cannot contain , ; or |")
+                continue
+            break
+        tags = self.cfg["fields"][f]["tags"]
+        same = [t for t in tags if t.lower() == v.lower()]
+        if same:
+            v = same[0]
+        else:
+            tags.append(v)
+            ensure_tag_colors(self.cfg)
+            save_config(self.cfg)
+            self.model.invalidate()
+        return self.chip_ops("replace", v)
+
     def _picked_menu(self, menu):
         """The commands for the picked chips, at the top of a chip's menu."""
         if not CHIP_SEL:
             return
-        n = len(CHIP_SEL)
-        names = ", ".join("%s: %s" % (self.cfg["fields"][f]["name"], t) for (f, _), t in sorted(CHIP_SEL.items()))
+        tags = self._picked_tags()
+        n = len(tags)
+        names = ", ".join("%s: %s" % (self.cfg["fields"][f]["name"], t) for (f, _), t in sorted(tags.items()))
         if n > 1:                                   # 1.2.5: two lines; the names are in the tooltip
             sm = menu.addMenu("New smart crate from %d chips" % n)
             sm.setToolTipsVisible(True)
@@ -16165,12 +16326,13 @@ class MainWindow(TitleBarMixin, QMainWindow):
                 lambda: self.smart_from_chips(False))
         else:
             menu.addAction("New smart crate with this chip...").triggered.connect(lambda: self.smart_from_chips(True))
-        grey = [(f, t) for (f, low), t in CHIP_SEL.items()
+        grey = [(f, t) for (f, low), t in tags.items()
                 if low not in {x.strip().lower() for x in self.cfg["fields"][f]["tags"]}]
         if grey:
             menu.addAction("+  Add the %d grey chip%s to the tag lists" % (len(grey), "" if len(grey) == 1 else "s")
                            ).triggered.connect(lambda: self._add_picked_grey(grey))
-        menu.addAction("Deselect %d chip%s  (Esc)" % (n, "" if n == 1 else "s")).triggered.connect(self.chip_clear)
+        k = len(CHIP_SEL)
+        menu.addAction("Deselect %d chip%s  (Esc)" % (k, "" if k == 1 else "s")).triggered.connect(self.chip_clear)
         menu.addSeparator()
 
     def _add_picked_grey(self, grey):
@@ -16181,12 +16343,11 @@ class MainWindow(TitleBarMixin, QMainWindow):
     def smart_from_chips(self, match_all):
         """A smart crate whose rules are the picked chips (field contains tag); you check it before it is saved."""
         fid_of = {fk: fid for fid, _, _, fk in SMART_EDIT_FIELDS if fk}
-        rules = [{"field": fid_of[f], "cmp": "cond_con_str", "value": t} for (f, _), t in sorted(CHIP_SEL.items())
-                 if f in fid_of]
+        tags = sorted(self._picked_tags().items())
+        rules = [{"field": fid_of[f], "cmp": "cond_con_str", "value": t} for (f, _), t in tags if f in fid_of]
         if not rules:
             return False
-        name = " + ".join(t for (_, _), t in sorted(CHIP_SEL.items())) if match_all else \
-            " / ".join(t for (_, _), t in sorted(CHIP_SEL.items()))
+        name = " + ".join(t for _, t in tags) if match_all else " / ".join(t for _, t in tags)
         ok = self.smart_new([], sc={"match_all": match_all, "live": True, "rules": rules}, name=name[:60])
         if ok:
             self.chip_clear()

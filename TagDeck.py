@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TagDeck 1.2.8 - Tag · Crate · Play
+TagDeck 1.2.9 - Tag · Crate · Play
 © 2026 Thanasis Karageorgos
 
 This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
@@ -212,6 +212,11 @@ A library tool for DJs who use Serato DJ (was "Serato Tagger" up to 0.9.28). Not
   * 1.2.8: chip menu in this order: Edit Tag | + Add (grey), Select, Bring to Front, Send to Back, Replace with,
     Rename, Merge with, New smart crate from, Remove | Clear (one "+ Add", no Deselect: Esc or a click). Del removes
     the picked chips (asks: the picked ones or every track); without picked chips it is still Remove from crate.
+  * 1.2.9: Quality colour = does it play right: quality (cutoff, bitrate; 128 kbps red, 192 yellow) and loudness.
+    Clipping and over-compression are notes ("Loud master"), no longer red; yellow only past the point: "Distorted"
+    (a long time at the ceiling, clipped deep) or "Over-compressed" (louder than -7 LUFS, peaks close to it), both
+    set in Settings > Quality > Brick masters. The cutoff is measured without the clipped moments (a clipped master
+    read "22 kHz"). Results are measured again.
   * Diagnostics go to tagdeck_debug.log next to this script (or the .exe).
 
 Setup (Windows)
@@ -7298,7 +7303,9 @@ class SettingsDialog(QDialog):
                               ("q_lufs_border", "yellow below", -40, 0, -14, " LUFS", 1))),
                 ("Cutoff", (("q_cut_bad", "red below", 10, 22, 17, " kHz", 1),
                             ("q_cut_border", "yellow below", 10, 22, 19, " kHz", 1))),
-                ("Lossy files", (("q_min_kbps", "red below", 64, 512, 256, " kbps", 0),)))):
+                ("Lossy files", (("q_min_kbps", "yellow below", 64, 512, 256, " kbps", 0),)),
+                ("Brick masters", (("q_loud_lufs", "yellow above", -20, 0, -7, " LUFS", 1),          # 1.2.9
+                                   ("q_dist_pct", "distorted above", 0.1, 50, 2.5, " %", 1))))):
             qg.addWidget(QLabel(what), r_, 0)
             for c_, (key, label, lo, hi, dflt, suf, dec) in enumerate(pairs):
                 sp = QDoubleSpinBox()
@@ -10455,6 +10462,9 @@ class QualityAccum:
                 S = np.abs(np.fft.rfft(blk[:4096] * np.hanning(min(4096, blk.size)), 4096)) ** 2
                 self.spec = S if self.spec is None else self.spec + S
                 self.nspec += 1
+                if float(np.max(np.abs(blk))) < 1.0:   # 1.2.9: no clipping in it (clipping sprays to 22 kHz)
+                    self.spec_c = S if getattr(self, "spec_c", None) is None else self.spec_c + S
+                    self.nspec_c = getattr(self, "nspec_c", 0) + 1
 
     def result(self):
         import numpy as np
@@ -10472,7 +10482,11 @@ class QualityAccum:
                 if g2.size:
                     out["lufs"] = float(round(-0.691 + 10 * np.log10(np.mean(g2)) + self.gain, 1))
         if self.spec is not None and self.nspec:
-            S = 10 * np.log10(self.spec / self.nspec + 1e-20)
+            nc = getattr(self, "nspec_c", 0)
+            if nc >= max(30, self.nspec // 5):       # 1.2.9: the cutoff from the moments without clipping
+                S = 10 * np.log10(self.spec_c / nc + 1e-20)
+            else:
+                S = 10 * np.log10(self.spec / self.nspec + 1e-20)
             f = np.fft.rfftfreq(4096, 1.0 / self.sr)
             k = max(1, int(round(300 / (f[1] or 1))))                   # smoothed over ~300 Hz
             # 1.0.3: the ends are padded with their own values (zeros pulled the top end up: "22 kHz")
@@ -10491,6 +10505,7 @@ def clip_stats(x):
     import numpy as np
     a = np.abs(x)
     overs = int(np.count_nonzero(a > 1.0))
+    near = int(np.count_nonzero(a >= 0.98))          # 1.2.9: time at the ceiling (deep clipping = a lot of it)
     runs = runs6 = 0
     for ch in range(a.shape[1] if a.ndim == 2 else 1):
         m = (a[:, ch] if a.ndim == 2 else a) >= 0.9995
@@ -10499,10 +10514,10 @@ def clip_stats(x):
             starts, ends = np.where(d == 1)[0], np.where(d == -1)[0]
             runs += int(np.count_nonzero(ends - starts >= 3))
             runs6 += int(np.count_nonzero(ends - starts >= 6))      # 1.0.3: long flat runs (real clipping)
-    return overs, runs, float(a.max()) if a.size else 0.0, runs6
+    return overs, runs, float(a.max()) if a.size else 0.0, runs6, near
 
 
-QUALITY_V = 3          # 1.0.3: long clipped runs, highs above 16 kHz; older results are measured again
+QUALITY_V = 4          # 1.0.3: long clipped runs, highs above 16 kHz; 1.2.9: cutoff without the clipped moments
 
 
 def measure_quality(path):
@@ -10514,12 +10529,13 @@ def measure_quality(path):
         raise Unsupported("no decoder (PyAV) installed")
     av_ = names[0] == "av"
     acc = QualityAccum(0.0 if av_ else 3.01)
-    overs = runs = runs6 = n = 0
+    overs = runs = runs6 = n = near = 0
     peak = 0.0
     for x, sr in iter_decode(path, names[0], stereo=av_):
         if av_:
-            o, r, pk, r6 = clip_stats(x)
+            o, r, pk, r6, nr = clip_stats(x)
             overs, runs, peak, n, runs6 = overs + o, runs + r, max(peak, pk), n + x.size, runs6 + r6
+            near += nr
             x = (x[:, 0] + x[:, 1]) * np.float32(0.70710678)       # the mono mix PyAV makes
         acc.feed(x, sr)
     res = acc.result()
@@ -10527,6 +10543,7 @@ def measure_quality(path):
         res["peak"] = round(20 * math.log10(peak), 1)
     res["overs"], res["runs"], res["runs6"] = overs, runs, runs6
     res["overs_pct"] = round(100.0 * overs / n, 4) if n else 0.0
+    res["near_pct"] = round(100.0 * near / n, 3) if n else 0.0      # 1.2.9
     res["minutes"] = round((n / 2.0) / (acc.sr or 44100) / 60.0, 2) if av_ else None
     res["v"] = QUALITY_V
     try:
@@ -10585,16 +10602,26 @@ def quality_verdict(q, cfg, year=None):
             found.append(("bad", "Quiet"))
         else:
             found.append(("border", "A bit quiet"))
-    if lufs is not None and pk is not None and lufs > -9 and pk - lufs < 7:
-        found.append(("border", "Over-compressed"))
+    # 1.2.9: the colour says whether the file plays right (quality and loudness). How the release was mastered
+    # (over-compressed, clipped) is a note: every copy of that release is the same, so it is no reason to replace it.
+    loud_l, dist_p = float(cfg.get("q_loud_lufs", -7)), float(cfg.get("q_dist_pct", 2.5))
+    near = q.get("near_pct")
+    if near is not None and near >= dist_p:            # 1.2.9: clipped deep (flat tops a long time): it sounds
+        found.append(("border", "Distorted"))
+        notes.append("%.1f%% of the time at the ceiling: look for another master (older CD, vinyl rip)" % near)
+    elif lufs is not None and pk is not None and lufs > loud_l and pk - lufs < 7:
+        found.append(("border", "Over-compressed"))    # 1.2.9: a brick past the point: tiring, flattened
+        notes.append("look for another master (older CD, vinyl rip)")
+    elif lufs is not None and pk is not None and lufs > -9 and pk - lufs < 7:
+        notes.append("Loud master: over-compressed")
     pct, runs, mins = q.get("overs_pct") or 0.0, q.get("runs") or 0, q.get("minutes") or 0
     per_min = runs / mins if mins else 0
     per_min6 = (q.get("runs6") or 0) / mins if mins else 0
     if pct >= clip_b or per_min6 >= 100:
-        found.append(("bad", "Clipped"))
+        notes.append("Loud master: clipped in the mastering (every copy of this release is the same; "
+                     "a little less gain helps)")
     elif per_min >= 100 or pct >= 0.02:
-        found.append(("border", "Clipped peaks"))
-        notes.append("clipped in the mastering: copies of the same release are usually the same")
+        notes.append("Loud master: clipped peaks in the mastering")
     elif pct >= clip_s or per_min >= 2:
         notes.append("slight clipping")
     if cut is not None and (q.get("sr") or 44100) >= 32000:
@@ -10602,8 +10629,10 @@ def quality_verdict(q, cfg, year=None):
             found.append(("bad", "%.1f kHz cut" % (cut / 1000.0)))
         elif cut < border_c:
             found.append(("border", "%.1f kHz cut" % (cut / 1000.0)))
-    if q.get("lossy") and kb and kb < min_kbps - 8:
+    if q.get("lossy") and kb and kb < 150:            # 1.2.9: 128 kbps and less red; up to the setting yellow
         found.append(("bad", "%d kbps" % kb))
+    elif q.get("lossy") and kb and kb < min_kbps - 8:
+        found.append(("border", "%d kbps" % kb))
     hfe = q.get("hf_empty")
     if hfe is not None and hfe >= 50 and (cut is None or cut >= bad_c):
         # 1.0.4: nothing above 16 kHz most of the time = cut there (a few loud moments reaching higher, which
@@ -10707,7 +10736,7 @@ def funnel_icon(color, count=0):
 
 # ---- 0.9.29: TagDeck - name, logo (the tag chip winking with its x), window icon, own title bar, About
 APP_NAME = "TagDeck"
-APP_VERSION = "1.2.8"
+APP_VERSION = "1.2.9"
 APP_COPYRIGHT = "\u00A9 2026 Thanasis Karageorgos"
 APP_SLOGAN = "Tag · Crate · Play"
 LOGO_INK = "#C9732F"
@@ -16604,7 +16633,7 @@ class MainWindow(TitleBarMixin, QMainWindow):
         self.q_badge.setStyleSheet(self._badge_qss(col, col))
         tip = ["Quality: %s" % QUALITY_NAMES[v]]
         if found:
-            tip.append("Found: " + ", ".join(found))
+            tip.append(("Notes: " if v == "good" else "Found: ") + ", ".join(found))     # 1.2.9
         if q.get("lufs") is not None:
             tip.append("Loudness %.1f LUFS (integrated)" % q["lufs"])
         if q.get("peak") is not None:
@@ -19765,12 +19794,12 @@ def selftest():
         return quality_verdict(d, c0, y)
     mj = {"lufs": -11.4, "peak": 1.9, "cutoff": 20200, "overs_pct": 0.028, "runs": 138, "runs6": 10,
           "minutes": 4.5, "kbps": 320, "lossy": True}
-    assert qv(mj, "1991")[:2] == ("border", "Clipped peaks")
+    assert qv(mj, "1991")[0] == "good" and any("clipped peaks" in x for x in qv(mj, "1991")[2])    # 1.2.9 note
     assert qv({"lufs": -17.1, "peak": -4.2, "cutoff": 20000}, "1999")[:2] == ("border", "Turned down (peaks -4 dB)")
     assert qv({"lufs": -20.0, "peak": -12.0, "cutoff": 20000})[0] == "bad"
     nbil = {"lufs": -11.0, "peak": 0.9, "cutoff": 20000, "overs_pct": 0.0726, "runs": 1314, "runs6": 332,
             "minutes": 5.01}
-    assert qv(nbil)[:2] == ("border", "Clipped peaks")
+    assert qv(nbil)[0] == "good"
     assert qv({"lufs": -11.4, "peak": -0.8, "cutoff": 20100, "hf_empty": 12.9})[0] == "good"
     assert "weak highs above 16 kHz (13% of the time)" in qv({"lufs": -11.4, "peak": -0.8, "cutoff": 20100,
                                                               "hf_empty": 12.9})[2]
@@ -19780,16 +19809,21 @@ def selftest():
     assert qv({"lufs": -10.5, "peak": 0.6, "cutoff": 20500, "overs_pct": 0.005, "runs": 12, "minutes": 7.1})[0] == "good"
     assert qv({"lufs": -7.4, "peak": 0.0, "cutoff": 20200})[0] == "good"
     assert qv({"lufs": -15.5, "peak": -0.3, "cutoff": 20000}, "1992")[:2] == ("dynamic", "Dynamic master (1992)")
-    assert qv({"lufs": -7.0, "peak": -0.1, "cutoff": 20000})[1] == "Over-compressed"
-    assert qv({"lufs": -8.0, "peak": 2.0, "cutoff": 20000, "overs_pct": 0.5})[:2] == ("bad", "Clipped")
-    assert qv({"lufs": -9.0, "peak": 0.5, "cutoff": 20000, "overs_pct": 0.05, "runs6": 600, "minutes": 5})[:2] == \
-        ("bad", "Clipped")
+    assert qv({"lufs": -6.5, "peak": -0.1, "cutoff": 20000})[:2] == ("border", "Over-compressed")      # 1.2.9
+    assert qv({"lufs": -7.5, "peak": -0.1, "cutoff": 20000})[0] == "good"       # loud, not past the point: a note
+    assert qv({"lufs": -8.0, "peak": 2.0, "cutoff": 20000, "overs_pct": 0.5})[0] == "good"   # clipping: a note
+    assert qv({"lufs": -9.0, "peak": 1.1, "cutoff": 20400, "overs_pct": 0.26, "runs6": 2783, "minutes": 4.4,
+               "near_pct": 0.43})[0] == "good"                                    # Lovin' It (1.2.9)
+    assert qv({"lufs": -6.7, "peak": 2.0, "cutoff": 20000, "near_pct": 3.4})[:2] == ("border", "Distorted")
+    assert qv({"lufs": -10.9, "peak": 0.8, "cutoff": 16600, "kbps": 128, "lossy": True})[0] == "bad"
+    assert qv({"lufs": -10.7, "peak": 0.1, "cutoff": 18900, "kbps": 192, "lossy": True})[0] == "border"
     assert quality_short("Dynamic master (1992)") == "Dynamic" and quality_short("Over-compressed") == "Squashed"
     assert quality_short("Turned down (peaks -4 dB)") == "Turned down" and quality_short("Clipped") == "Clipped"
     import numpy as _np
-    o, r, _p, r6 = clip_stats(_np.array([[0.2, 0.2], [1.0, 1.0], [1.0, 1.0], [1.0, 0.5], [1.2, 0.1]], _np.float32))
-    assert (o, r, r6) == (1, 1, 0)
-    o, r, _p, r6 = clip_stats(_np.ones((8, 2), _np.float32))
+    o, r, _p, r6, _n = clip_stats(_np.array([[0.2, 0.2], [1.0, 1.0], [1.0, 1.0], [1.0, 0.5], [1.2, 0.1]],
+                                            _np.float32))
+    assert (o, r, r6, _n) == (1, 1, 0, 6)
+    o, r, _p, r6, _n = clip_stats(_np.ones((8, 2), _np.float32))
     assert (r, r6) == (2, 2)
     qss = theme_qss(dict(THEME_DEFAULTS["Neon"]))
     assert "#7df9ff" in qss and "#glassPanel" in qss and "{" in qss and theme_qss(THEME_DEFAULTS["Classic"]) == ""

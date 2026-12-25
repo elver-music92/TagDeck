@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TagDeck 1.2.9 - Tag · Crate · Play
+TagDeck 1.2.10 - Tag · Crate · Play
 © 2026 Thanasis Karageorgos
 
 This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
@@ -212,6 +212,13 @@ A library tool for DJs who use Serato DJ (was "Serato Tagger" up to 0.9.28). Not
   * 1.2.8: chip menu in this order: Edit Tag | + Add (grey), Select, Bring to Front, Send to Back, Replace with,
     Rename, Merge with, New smart crate from, Remove | Clear (one "+ Add", no Deselect: Esc or a click). Del removes
     the picked chips (asks: the picked ones or every track); without picked chips it is still Remove from crate.
+  * 1.2.10: Include Subcrate Tracks (Settings > Library, on): a crate also shows its subcrates' tracks, like
+    Serato. Adding tracks still adds them to that crate only; Remove asks whether to take them out of the subcrates
+    too; the # order cannot be dragged while subcrates are shown. Opening another crate / All tracks / folder clears
+    the search text (the filters stay). Beat jump next to the volume, as in Serato: Left / Right jump by the size
+    (1/8 to 32 beats, from the track's BPM; no BPM: 10 s), [ and ] halve / double it, keys in Settings > Keyboard;
+    Shift+Left / Right and Shift + mouse wheel scroll the list sideways. Player (buttons under the title) aligned: the cover as tall as the
+    waveforms and hot cues, the time under the buttons, the volume and Beat jump on the hot cues' line.
   * 1.2.9: Quality colour = does it play right: quality (cutoff, bitrate; 128 kbps red, 192 yellow) and loudness.
     Clipping and over-compression are notes ("Loud master"), no longer red; yellow only past the point: "Distorted"
     (a long time at the ceiling, clipped deep) or "Over-compressed" (louder than -7 LUFS, peaks close to it), both
@@ -413,6 +420,7 @@ DEFAULT_CONFIG = {
     "autoplay_next": True,
     "open_last_crate": True,
     "cols_per_crate": False,          # 1.2.6: column changes on a crate become its own columns
+    "include_subcrates": True,        # 1.2.10: a crate shows its subcrates' tracks too (Serato's Include Subcrate Tracks)
     "view_sorts": {},                 # 1.2.6: each crate / All / folder keeps its own sort
     "last_crate": "",
     "wf_decoder": "auto",             # auto (Qt, then PyAV), qt, pyav
@@ -439,6 +447,10 @@ CONTROLS = [("play_pause", "Play / Pause", "Space"),
             ("prev", "Previous track", "Ctrl+Left"),
             ("seek_fwd", "Forward 10 s", "Alt+Right"),
             ("seek_back", "Back 10 s", "Alt+Left"),
+            ("bj_fwd", "Beat jump forward", "Right"),                 # 1.2.10
+            ("bj_back", "Beat jump back", "Left"),
+            ("bj_bigger", "Beat jump size x2", "]"),
+            ("bj_smaller", "Beat jump size /2", "["),
             ("vol_up", "Volume up", "Ctrl+Up"),
             ("vol_down", "Volume down", "Ctrl+Down"),
             ("locate", "Go to the playing track", "G"),
@@ -457,7 +469,9 @@ CONTROLS = [("play_pause", "Play / Pause", "Space"),
            [("cue_%d" % i, "Hot cue %d" % i, str(i)) for i in range(1, 9)]
 # keys that work only where the keyboard focus is; the same key may be used once per place
 CONTROL_SCOPE = {"edit_field": "list", "remove_from_crate": "list", "crate_rename": "tree", "crate_delete": "tree",
-                 "tag_lists": "lists"}     # lists = in the track list and in the crate list (0.9.23)
+                 "tag_lists": "lists",     # lists = in the track list and in the crate list (0.9.23)
+                 "bj_fwd": "player", "bj_back": "player"}   # 1.2.10 player = track list + waveforms (not the crate
+#                                               list or a text box, where the arrows keep their usual job)
 
 
 GENERAL_PROFILE = "General"
@@ -515,8 +529,8 @@ def control_keys(cfg):
     for cid, _, default in CONTROLS:
         if cid in saved:
             out[cid] = saved[cid]
-        elif cid.startswith("cue_") and QKeySequence(default).toString() in taken:
-            out[cid] = ""                     # a tag hotkey has this key already: the hot cue gets none
+        elif cid.startswith(("cue_", "bj_")) and QKeySequence(default).toString() in taken:
+            out[cid] = ""                     # a tag hotkey has this key already: the hot cue (beat jump) gets none
         else:
             out[cid] = default
     return out
@@ -4666,6 +4680,106 @@ class ClickLabel(QLabel):
         self.menuRequested.emit(ev.globalPos())
 
 
+BEATJUMP_SIZES = [0.125, 0.25, 0.5, 1, 2, 4, 8, 16, 32]
+
+
+def beatjump_text(v):
+    """1.2.10: "1/8 BEAT", "1 BEAT", "4 BEATS"."""
+    v = float(v)
+    if v < 1:
+        return "1/%d BEAT" % round(1 / v)
+    return "%d BEAT%s" % (int(v), "" if int(v) == 1 else "S")
+
+
+def beatjump_ms(beats, bpm):
+    """1.2.10: the length of `beats` beats at `bpm`, in ms; None without a BPM (then the 10 s jump is used)."""
+    try:
+        bpm = float(str(bpm).replace(",", "."))
+    except (TypeError, ValueError):
+        return None
+    if not (20 <= bpm <= 400):
+        return None
+    return int(round(float(beats) * 60000.0 / bpm))
+
+
+class BeatJumpBox(QFrame):
+    """1.2.10: Beat jump next to the volume, as in Serato: back | size (menu) | forward."""
+    jump = Signal(int)
+    sizeChanged = Signal(float)
+
+    def __init__(self, size=4, parent=None):
+        super().__init__(parent)
+        self.setObjectName("beatJump")
+        h = QHBoxLayout(self)
+        h.setContentsMargins(2, 0, 2, 0)
+        h.setSpacing(0)
+        self.b_back, self.b_size, self.b_fwd = QToolButton(), QToolButton(), QToolButton()
+        self.b_back.setText("\u25C0")
+        self.b_fwd.setText("\u25B6")
+        self.b_back.setToolTip("Beat jump back")
+        self.b_fwd.setToolTip("Beat jump forward")
+        self.b_size.setToolTip("Beat jump size")
+        for b in (self.b_back, self.b_size, self.b_fwd):
+            b.setAutoRaise(True)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            h.addWidget(b)
+        self.b_back.clicked.connect(lambda: self.jump.emit(-1))
+        self.b_fwd.clicked.connect(lambda: self.jump.emit(1))
+        self.b_size.clicked.connect(self._menu)
+        self.size = 4.0
+        self.set_size(size)
+        self.restyle()
+
+    def restyle(self):
+        acc = THEME.get("accent", "#C9732F")
+        self.setStyleSheet("#beatJump{border:1px solid %s;border-radius:6px;}"
+                           "#beatJump QToolButton{border:none;padding:0 6px;font-weight:600;}"
+                           % _rgba(acc, THEME.get("border_opacity", 0.55)))
+
+    def set_size(self, v):
+        v = float(v)
+        if v not in BEATJUMP_SIZES:
+            v = 4.0
+        self.size = v
+        self.b_size.setText(beatjump_text(v))
+        self.b_back.setToolTip("Beat jump back %s" % beatjump_text(v).lower())
+        self.b_fwd.setToolTip("Beat jump forward %s" % beatjump_text(v).lower())
+
+    def step_size(self, d):
+        """d = +1: double, -1: half."""
+        i = BEATJUMP_SIZES.index(self.size) + d
+        if 0 <= i < len(BEATJUMP_SIZES):
+            self.set_size(BEATJUMP_SIZES[i])
+            self.sizeChanged.emit(self.size)
+
+    def _menu(self):
+        m = QMenu(self)
+        for v in BEATJUMP_SIZES:
+            a = m.addAction(beatjump_text(v).capitalize().replace("Beat", "beat"))
+            a.setCheckable(True)
+            a.setChecked(v == self.size)
+            a.triggered.connect(lambda _c=False, v=v: (self.set_size(v), self.sizeChanged.emit(v)))
+        m.exec(self.b_size.mapToGlobal(self.b_size.rect().bottomLeft()))
+
+
+class InkCenterLabel(QLabel):
+    """1.2.10: the player's time: its letters (not its box) sit halfway between the top of the label and
+    `bottom_inset` px below its bottom (the volume handle), so the gaps above and below look equal."""
+    bottom_inset = 0
+
+    def paintEvent(self, ev):
+        p = QPainter(self)
+        fm = QFontMetricsF(self.font())
+        ink = fm.tightBoundingRect("0:00")        # the digits (the slash reaches lower)
+        center = (self.height() + self.bottom_inset) / 2.0
+        base = center - (ink.top() + ink.height() / 2.0)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        p.setFont(self.font())
+        p.setPen(self.palette().color(QPalette.ColorRole.WindowText))
+        p.drawText(QPointF((self.width() - fm.horizontalAdvance(self.text())) / 2.0, base), self.text())
+        p.end()
+
+
 class ClickSlider(QSlider):
     """A slider whose handle jumps to the click position."""
 
@@ -5869,9 +5983,22 @@ def _drag_rows(mime):
 class DragTagView(TagView):
     """TagView + dragging tracks: onto a crate in the tree (add) or inside the list (crate order)."""
 
+    def wheelEvent(self, ev):
+        """1.2.10: Shift + mouse wheel scrolls the list sideways (the plain wheel: up / down as before)."""
+        if ev.modifiers() == Qt.KeyboardModifier.ShiftModifier:
+            d = ev.pixelDelta().y() or ev.pixelDelta().x() or ev.angleDelta().y() or ev.angleDelta().x()
+            if d:
+                sb = self.horizontalScrollBar()
+                sb.setValue(sb.value() - d)       # 120 = one notch = 120 px, about as far as up / down
+                ev.accept()
+                return
+        super().wheelEvent(ev)
+
     def keyPressEvent(self, ev):
-        """0.9.11: Left / Right scroll the list sideways (to see the columns that do not fit)."""
-        if ev.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right) and ev.modifiers() == Qt.KeyboardModifier.NoModifier \
+        """0.9.11: Left / Right scroll the list sideways (to see the columns that do not fit); 1.2.10: also
+        Shift+Left / Right (the plain arrows are Beat jump unless that key is changed in Settings)."""
+        if ev.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right) and ev.modifiers() in (
+                Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier) \
                 and self.state() != QAbstractItemView.State.EditingState:
             sb = self.horizontalScrollBar()
             step = max(60, self.viewport().width() // 5)
@@ -7342,6 +7469,12 @@ class SettingsDialog(QDialog):
                                        "their width and order). Crates you never changed use the default columns.\n"
                                        "Off: only crates given their own columns in Manage Columns keep them.")
         forms["lib"].addRow("Remember Columns Per Crate", self.cols_per_crate)
+        self.include_sub = ToggleSwitch()                                      # 1.2.10
+        self.include_sub.setChecked(bool(cfg.get("include_subcrates", True)))
+        self.include_sub.setToolTip("A crate also shows the tracks of its subcrates (like Serato's Include Subcrate "
+                                    "Tracks). Adding tracks to it still adds them to that crate only.\n"
+                                    "Off: a crate shows only its own tracks.")
+        forms["lib"].addRow("Include Subcrate Tracks", self.include_sub)
         self.write_mode = QComboBox()
         self.write_mode.addItem("Automatically", "auto")
         self.write_mode.addItem("Only from Review and Write", "review")
@@ -8327,6 +8460,7 @@ class SettingsDialog(QDialog):
         self.cfg["cue_order"] = self.cue_order.currentData()
         self.cfg["open_last_crate"] = self.open_last.isChecked()
         self.cfg["cols_per_crate"] = self.cols_per_crate.isChecked()
+        self.cfg["include_subcrates"] = self.include_sub.isChecked()
         self.cfg["write_mode"] = self.write_mode.currentData()
         self.cfg["wf_decoder"] = self.decoder.currentData()
         self.cfg["tag_lines"] = self.tag_lines.currentData()
@@ -10736,7 +10870,7 @@ def funnel_icon(color, count=0):
 
 # ---- 0.9.29: TagDeck - name, logo (the tag chip winking with its x), window icon, own title bar, About
 APP_NAME = "TagDeck"
-APP_VERSION = "1.2.9"
+APP_VERSION = "1.2.10"
 APP_COPYRIGHT = "\u00A9 2026 Thanasis Karageorgos"
 APP_SLOGAN = "Tag · Crate · Play"
 LOGO_INK = "#C9732F"
@@ -12160,6 +12294,7 @@ class MainWindow(TitleBarMixin, QMainWindow):
     def __init__(self, cfg):
         super().__init__()
         self.cfg = cfg
+        self._inc_sub = bool(cfg.get("include_subcrates", True))    # 1.2.10
         self.setStatusBar(_TDStatusBar(self))       # 1.2.5
         self.setWindowTitle("%s \u2014 %s" % (APP_NAME, APP_SLOGAN))
         self.setWindowIcon(app_icon())
@@ -12389,7 +12524,7 @@ class MainWindow(TitleBarMixin, QMainWindow):
         for w in (self.now, self.now_artist):
             w.setToolTip("Double-click to find the playing track in the list (or press G)")
             w.doubleClicked.connect(self.locate_playing)
-        self.time = QLabel("0:00 / 0:00")
+        self.time = InkCenterLabel("0:00 / 0:00")           # 1.2.10: letters centred between buttons and volume
         self.vol = ClickSlider(Qt.Orientation.Horizontal)
         self.vol.setRange(0, 100)
         self.vol.setFixedWidth(110)
@@ -12440,6 +12575,11 @@ class MainWindow(TitleBarMixin, QMainWindow):
         self.btn_mute.clicked.connect(self.toggle_mute)
         trow.addWidget(self.btn_mute)
         trow.addWidget(self.vol)
+        self.bj_box = BeatJumpBox(self.cfg.get("beatjump", 4))   # 1.2.10: Beat jump next to the volume
+        self.bj_box.jump.connect(self.beat_jump)
+        self.bj_box.sizeChanged.connect(self._bj_size_changed)
+        trow.addSpacing(10)
+        trow.addWidget(self.bj_box)
         trow.addStretch(1)
         if not under_title:
             iv.addLayout(trow)
@@ -12463,10 +12603,7 @@ class MainWindow(TitleBarMixin, QMainWindow):
             self.btn_play.setIcon(theme_icon("play", THEME["accent"]))
             self.btn_next.setIcon(theme_icon("next"))
             self.btn_mute.setIcon(theme_icon("volume", THEME["text_dim"]))
-        if under_title:
-            btns.addSpacing(10)
-            btns.addWidget(self.time)
-        btns.addStretch(1)
+        btns.addStretch(1)                           # 1.2.10: under the title the time is under the buttons
         self._btns_lay = btns
 
         player = QWidget()
@@ -12481,16 +12618,27 @@ class MainWindow(TitleBarMixin, QMainWindow):
             self.player_panel = player
         g.setHorizontalSpacing(14 if under_title else 12)
         g.setVerticalSpacing(4)
-        if under_title:                              # 0.9.19: title / buttons + time / volume under them
-            g.addWidget(self.cover_lbl, 0, 0, 3, 1, Qt.AlignmentFlag.AlignTop)
-            g.addLayout(btns, 1, 1)
-            g.addLayout(trow, 2, 1)
-            g.setRowStretch(3, 1)
-            g.setRowMinimumHeight(3, 0)
+        if under_title:
+            # 0.9.19: title / buttons / volume under them; 1.2.10 aligned: the cover as tall as the waveforms +
+            # hot cues, the time under the buttons (halfway to the volume), the volume and Beat jump on the hot
+            # cues' line
+            col = QVBoxLayout()
+            col.setContentsMargins(0, 0, 0, 0)
+            col.setSpacing(4)
+            col.addWidget(info)
+            col.addLayout(btns)
+            trow_t = QHBoxLayout()
+            trow_t.setContentsMargins(0, 0, 0, 0)
+            trow_t.addWidget(self.time)
+            trow_t.addStretch(1)
+            col.addLayout(trow_t, 1)
+            col.addLayout(trow)
+            g.addWidget(self.cover_lbl, 0, 0, 4, 1, Qt.AlignmentFlag.AlignTop)
+            g.addLayout(col, 0, 1, 4, 1)
         else:
             g.addWidget(self.cover_lbl, 0, 0, Qt.AlignmentFlag.AlignTop)
             g.addLayout(btns, 1, 0)
-        g.addWidget(info, 0, 1, Qt.AlignmentFlag.AlignTop)
+            g.addWidget(info, 0, 1, Qt.AlignmentFlag.AlignTop)
         waves = QWidget()
         wv = QVBoxLayout(waves)
         wv.setContentsMargins(0, 0, 0, 0)
@@ -12510,6 +12658,10 @@ class MainWindow(TitleBarMixin, QMainWindow):
         self.wave.on_drop = self.zoom.on_drop = self._drop_play
         g.addWidget(waves, 0, 2, 4 if under_title else 2, 1)
         g.setColumnStretch(2, 1)
+        self.waves_box = waves
+        if under_title and not THEME.get("classic"):
+            self._align_hook = _ResizeHook(self._align_player)
+            waves.installEventFilter(self._align_hook)
         self.logo_badge = LogoBadge()                 # 0.9.29: the name and logo, top right
         g.addWidget(self.logo_badge, 0, 3, 4 if under_title else 2, 1,             # 1.0.1: in the middle
                     Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight)
@@ -13162,6 +13314,8 @@ class MainWindow(TitleBarMixin, QMainWindow):
                      "review": self.act_review}
         funcs = {"play_pause": self.toggle_play, "play_selected": self.play_selected, "next": lambda: self.step(1), "prev": lambda: self.step(-1),
                  "seek_fwd": lambda: self.seek_by(10000), "seek_back": lambda: self.seek_by(-10000),
+                 "bj_fwd": lambda: self.beat_jump(1), "bj_back": lambda: self.beat_jump(-1),
+                 "bj_bigger": lambda: self.bj_box.step_size(1), "bj_smaller": lambda: self.bj_box.step_size(-1),
                  "vol_up": lambda: self.vol.setValue(self.vol.value() + 5),
                  "vol_down": lambda: self.vol.setValue(self.vol.value() - 5),
                  "search": lambda: (self.search.setFocus(), self.search.selectAll()),
@@ -13179,6 +13333,7 @@ class MainWindow(TitleBarMixin, QMainWindow):
                 if seq:
                     scope = CONTROL_SCOPE[cid]
                     for wdg in ([self.view, self.tree] if scope == "lists" else
+                                [self.view, self.wave, self.zoom, self.cue_bar] if scope == "player" else
                                 [self.view if scope == "list" else self.tree]):
                         sc = QShortcut(QKeySequence(seq), wdg)
                         sc.setContext(Qt.ShortcutContext.WidgetShortcut)
@@ -13474,10 +13629,24 @@ class MainWindow(TitleBarMixin, QMainWindow):
         if show or self.proxy.show_outside:
             self._show_unsorted()
 
+    def _view_changed(self, key):
+        """1.2.10: another crate / All tracks / folder opened by the user: the search text is cleared (the filters
+        stay). Reloads of the same view keep it."""
+        old = getattr(self, "_view_key", None)
+        self._view_key = key
+        if old is not None and old != key and self.search.text():
+            self._search_timer.stop()
+            self.search.blockSignals(True)
+            self.search.clear()
+            self.search.blockSignals(False)
+            self.proxy.set_text("")
+
     def _folder_selected(self):
         if not self.folders.selectedItems():
             return
-        fs = self.folders.selectedItems()[0].data(0, self.FS_ROLE)       # 1.2: a folder of the computer
+        it0 = self.folders.selectedItems()[0]
+        self._view_changed(("f", str(it0.data(0, self.FS_ROLE) or it0.data(0, Qt.ItemDataRole.UserRole) or "")))
+        fs = it0.data(0, self.FS_ROLE)       # 1.2: a folder of the computer
         if fs:
             self._show_fs_folder(fs)
             return
@@ -13918,11 +14087,12 @@ class MainWindow(TitleBarMixin, QMainWindow):
             item.setToolTip(0, "Could not read this smart crate: %s" % e)
 
     def _crate_files(self, item):
-        """[(kind, file)] of a tree item: itself if it is a crate / smart crate, else all crates below it."""
+        """[(kind, file)] of a tree item: itself if it is a crate / smart crate, else all crates below it.
+        1.2.10: a crate with Include Subcrate Tracks on: itself and all crates below it."""
         kind, val = item.data(0, Qt.ItemDataRole.UserRole)
-        if kind in ("crate", "smart"):
+        if kind == "smart" or (kind == "crate" and not self.cfg.get("include_subcrates", True)):
             return [(kind, val)]          # like the original: a crate shows its own tracks, not its subcrates'
-        files = []
+        files = [(kind, val)] if kind == "crate" else []
         for i in range(item.childCount()):
             files += self._crate_files(item.child(i))
         return files
@@ -13949,6 +14119,7 @@ class MainWindow(TitleBarMixin, QMainWindow):
         item = cur if cur in items else items[0]
         kind, _ = item.data(0, Qt.ItemDataRole.UserRole)
         self.cfg["last_crate"] = self._item_key(item)
+        self._view_changed(("c",) + tuple(sorted(self._item_key(x) for x in items)))
         self._apply_crate_columns(item if len(items) == 1 else None)        # 1.2: Manage Columns
         self._apply_sort(*self._sort_key_of(item, items))                    # 1.2.6: its own sort
         if any(CrateTree.kind(x) == "all" for x in items):
@@ -13983,7 +14154,8 @@ class MainWindow(TitleBarMixin, QMainWindow):
                     rows.add(self.rel_index[k])
         self._live_smart = smart > partial
         positions = None
-        if kind == "crate" and len(items) == 1:      # one normal crate: the # column follows the crate file's order
+        if kind == "crate" and len(items) == 1 and len(files) == 1:   # one normal crate (1.2.10: no subcrates
+            # shown): the # column follows the crate file's order
             positions = {}
             for k in self.crate_cache.get(item.data(0, Qt.ItemDataRole.UserRole)[1], []):
                 r = self.rel_index.get(k)
@@ -14004,6 +14176,8 @@ class MainWindow(TitleBarMixin, QMainWindow):
         else:
             msg = ("Twin of the smart crate \"%s\": %d tracks" if self._is_twin(item) else "Crate \"%s\": %d tracks") \
                 % (name, len(rows))
+            if len(files) > 1:
+                msg += " (with %d subcrate%s)" % (len(files) - 1, "" if len(files) == 2 else "s")
             if total:
                 msg += " (%d entries in the crate files)" % total
         self.statusBar().showMessage(msg)
@@ -14012,6 +14186,18 @@ class MainWindow(TitleBarMixin, QMainWindow):
         """Re-evaluate the selected smart crate(s) after tag changes (debounced)."""
         if getattr(self, "_live_smart", False):
             self._crate_selected()
+
+    def _sub_crate_files(self, item):
+        """1.2.10: the normal crate files below a crate (not twins), when it shows its subcrates' tracks."""
+        if item is None or not self.cfg.get("include_subcrates", True):
+            return []
+        out = []
+        for i in range(item.childCount()):
+            ch = item.child(i)
+            if CrateTree.kind(ch) == "crate" and not self._is_twin(ch):
+                out.append(ch)
+            out += self._sub_crate_files(ch)
+        return out
 
     def _sums_later(self, *_):
         if hasattr(self, "_sum_timer"):
@@ -15835,14 +16021,50 @@ class MainWindow(TitleBarMixin, QMainWindow):
         keys = {self.model.tracks[r]["rel"] for r in rows}
         st, info = CrateOps.remove_tracks(self._item_file(cur), keys)
         name = self._item_parts(cur)[-1]
+        subs = []                                   # 1.2.10: the selected tracks that are (also) in subcrates
+        for ch in self._sub_crate_files(cur):
+            try:
+                s2, i2 = CrateOps.remove_tracks(self._item_file(ch), keys)
+            except Exception:
+                log.exception("subcrate read failed: %s", self._item_file(ch))
+                continue
+            if s2:
+                subs.append((ch, s2, i2.get("removed", 0)))
+        n_sub = 0
+        if subs:
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Question)
+            box.setWindowTitle("Remove from crate")
+            ns = len(subs)
+            box.setText("%s in %d subcrate%s of \"%s\" too (%s).\n\nRemove %s from the subcrates as well?" % (
+                "This track is" if len(rows) == 1 else "Some of these tracks are", ns, "" if ns == 1 else "s", name,
+                ", ".join(self._item_parts(c)[-1] for c, _a, _b in subs[:5]) + (", ..." if ns > 5 else ""),
+                "it" if len(rows) == 1 else "them"))
+            b_all = box.addButton("Also From Subcrates", QMessageBox.ButtonRole.AcceptRole)
+            b_own = box.addButton("Only From \"%s\"" % name, QMessageBox.ButtonRole.AcceptRole)
+            box.addButton(QMessageBox.StandardButton.Cancel)
+            box.exec()
+            if box.clickedButton() is b_all:
+                for _c, s2, k in subs:
+                    st = dict(st, **s2)
+                    n_sub += k
+            elif box.clickedButton() is not b_own:
+                return False
+        if not st:
+            self.statusBar().showMessage("Nothing removed: the track%s only in subcrates of \"%s\"" % (
+                " is" if len(rows) == 1 else "s are", name), 8000)
+            return False
+        done = "Removed %d track%s from \"%s\"" % (info.get("removed", 0), "" if info.get("removed") == 1 else "s", name)
+        if n_sub:
+            done += " and %d entr%s from its subcrates" % (n_sub, "y" if n_sub == 1 else "ies")
         return self.run_crate_op("Remove %d track%s from \"%s\"" % (len(rows), "" if len(rows) == 1 else "s", name),
-                                 st, self._item_key(cur), "Removed %d track%s from \"%s\" (the files are not touched)"
-                                 % (info.get("removed", 0), "" if info.get("removed") == 1 else "s", name))
+                                 st, self._item_key(cur), done + " (the files are not touched)")
 
     def _reorder_ok(self):
         hh = self.view.horizontalHeader()
         return (self._current_crate() is not None and hh.sortIndicatorSection() == NUM_COL
-                and hh.sortIndicatorOrder() == Qt.SortOrder.AscendingOrder)
+                and hh.sortIndicatorOrder() == Qt.SortOrder.AscendingOrder
+                and not self._sub_crate_files(self._current_crate()))    # 1.2.10: no order with subcrates shown
 
     def _rows_dropped(self, rows, target_row, after):
         cur = self._current_crate()
@@ -17345,6 +17567,30 @@ class MainWindow(TitleBarMixin, QMainWindow):
                                                                             % len(skipped)) if skipped else ""), 8000)
         return True
 
+    def beat_jump(self, d):
+        """1.2.10: jump d * the beat jump size, from the playing track's BPM (no BPM: 10 s)."""
+        if self.model.playing < 0:
+            return
+        beats = self.bj_box.size
+        ms = beatjump_ms(beats, self.model.tracks[self.model.playing].get("bpm", ""))
+        if ms is None:
+            ms = 10000
+            self.statusBar().showMessage("Beat jump: this track has no BPM, so it jumps 10 s", 5000)
+        self.seek_by(d * ms)
+
+    def _bj_size_changed(self, v):
+        self.cfg["beatjump"] = v
+        self._bj_save = getattr(self, "_bj_save", None) or QTimer(self)
+        self._bj_save.setSingleShot(True)
+        self._bj_save.setInterval(800)
+        try:
+            self._bj_save.timeout.disconnect()
+        except (RuntimeError, TypeError):
+            pass
+        self._bj_save.timeout.connect(lambda: save_config(self.cfg))
+        self._bj_save.start()
+        self.statusBar().showMessage("Beat jump: %s" % beatjump_text(v).lower(), 3000)
+
     def jump_cue(self, i):
         c = next((c for c in getattr(self, "cues", []) if c[0] == i), None)
         if c is None and self.model.playing >= 0:
@@ -18019,11 +18265,34 @@ class MainWindow(TitleBarMixin, QMainWindow):
         if THEME.get("transport") == "under_title":   # 0.9.20: the volume row is as wide as the three buttons
             row = ps + 2 * bs + 2 * 8
             self.vol.setFixedWidth(max(40, row - self.btn_mute.sizeHint().width() - 6))
+            self.time.setFixedWidth(row)              # 1.2.10: the time centred under the three buttons
+            QTimer.singleShot(0, self._align_player)
         m = max(14, int(THEME.get("radius", 14) * 0.8) + 4)
         if getattr(self, "player_panel", None) is not None:
             self.player_panel.layout().setContentsMargins(m, m, m, m)
         if self.model.playing >= 0:
             self.set_player_cover(self.model.tracks[self.model.playing]["full"])
+
+    def _align_player(self):
+        """1.2.10 (buttons under the title): the cover as tall as the waveforms + hot cues, Beat jump as tall as
+        the hot cues, the time's letters halfway between the buttons and the volume handle."""
+        try:
+            if THEME.get("classic") or THEME.get("transport") != "under_title" or not hasattr(self, "waves_box"):
+                return
+            ch = self.cue_bar.height()
+            if ch > 10 and self.bj_box.height() != ch:
+                self.bj_box.setFixedHeight(ch)
+            self.time.bottom_inset = max(0, (max(ch, self.bj_box.height()) - 12) // 2)   # the handle is 12 px
+            ink_h = QFontMetrics(self.time.font()).tightBoundingRect("0:00").height()
+            self.time.setMinimumHeight(self.time.bottom_inset + ink_h + 3)   # tall enough for the letters there
+            self.time.update()
+            h = self.waves_box.height()
+            if h > 40 and self.cover_lbl.height() != h:
+                self.cover_lbl.setFixedSize(h, h)
+                if self.model.playing >= 0:
+                    self.set_player_cover(self.model.tracks[self.model.playing]["full"])
+        except Exception:
+            log.exception("player align")
 
     def _theme_file_mtime(self):
         """When the theme's files last changed (theme.json, picture, icons, fonts; 0.9.22: all of them, since
@@ -18057,6 +18326,10 @@ class MainWindow(TitleBarMixin, QMainWindow):
             t0[0] = now
         save_config(self.cfg)
         SCROLL_MARGIN[0] = int(self.cfg.get("scroll_margin", 3))
+        if bool(self.cfg.get("include_subcrates", True)) != getattr(self, "_inc_sub", None):
+            if self.tree.selectedItems():
+                QTimer.singleShot(0, self._crate_selected)          # 1.2.10: the open crate with / without subcrates
+            self._inc_sub = bool(self.cfg.get("include_subcrates", True))
         if self.cfg.get("theme", "Amber") != THEME.get("name") or getattr(self, "_theme_mtime", None) != \
                 self._theme_file_mtime():
             self.setUpdatesEnabled(False)            # 0.9.23: drawn once, after the whole change
@@ -18067,6 +18340,7 @@ class MainWindow(TitleBarMixin, QMainWindow):
             self._theme_mtime = self._theme_file_mtime()
             self.bg_root.reload()
             self._theme_sizes()
+            self.bj_box.restyle()
             self._on_state(self.player.playbackState()) if self.player is not None else None
             self.cue_bar.set_cues(getattr(self, "cues", []), self.model.playing >= 0)
             self._update_status()

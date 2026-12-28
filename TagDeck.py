@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TagDeck 1.2.10 - Tag · Crate · Play
+TagDeck 1.2.11 - Tag · Crate · Play
 © 2026 Thanasis Karageorgos
 
 This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
@@ -212,6 +212,8 @@ A library tool for DJs who use Serato DJ (was "Serato Tagger" up to 0.9.28). Not
   * 1.2.8: chip menu in this order: Edit Tag | + Add (grey), Select, Bring to Front, Send to Back, Replace with,
     Rename, Merge with, New smart crate from, Remove | Clear (one "+ Add", no Deselect: Esc or a click). Del removes
     the picked chips (asks: the picked ones or every track); without picked chips it is still Remove from crate.
+  * 1.2.11: Fix: the player's cover grew a little with each track (it followed the waveforms' height, which
+    the cover itself held open); it is now sized from what the waveforms and the buttons need.
   * 1.2.10: Include Subcrate Tracks (Settings > Library, on): a crate also shows its subcrates' tracks, like
     Serato. Adding tracks still adds them to that crate only; Remove asks whether to take them out of the subcrates
     too; the # order cannot be dragged while subcrates are shown. Opening another crate / All tracks / folder clears
@@ -10870,7 +10872,7 @@ def funnel_icon(color, count=0):
 
 # ---- 0.9.29: TagDeck - name, logo (the tag chip winking with its x), window icon, own title bar, About
 APP_NAME = "TagDeck"
-APP_VERSION = "1.2.10"
+APP_VERSION = "1.2.11"
 APP_COPYRIGHT = "\u00A9 2026 Thanasis Karageorgos"
 APP_SLOGAN = "Tag · Crate · Play"
 LOGO_INK = "#C9732F"
@@ -12633,6 +12635,7 @@ class MainWindow(TitleBarMixin, QMainWindow):
             trow_t.addStretch(1)
             col.addLayout(trow_t, 1)
             col.addLayout(trow)
+            self._player_col = col
             g.addWidget(self.cover_lbl, 0, 0, 4, 1, Qt.AlignmentFlag.AlignTop)
             g.addLayout(col, 0, 1, 4, 1)
         else:
@@ -18286,7 +18289,10 @@ class MainWindow(TitleBarMixin, QMainWindow):
             ink_h = QFontMetrics(self.time.font()).tightBoundingRect("0:00").height()
             self.time.setMinimumHeight(self.time.bottom_inset + ink_h + 3)   # tall enough for the letters there
             self.time.update()
-            h = self.waves_box.height()
+            # from what the column and the waveforms need, not from their current height: the cover itself
+            # holds the panel open, so following the current height could only ever grow (1.2.11 fix)
+            col = getattr(self, "_player_col", None)
+            h = max(self.waves_box.sizeHint().height(), col.sizeHint().height() if col is not None else 0)
             if h > 40 and self.cover_lbl.height() != h:
                 self.cover_lbl.setFixedSize(h, h)
                 if self.model.playing >= 0:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TagDeck 1.2.11 - Tag · Crate · Play
+TagDeck 1.2.12 - Tag · Crate · Play
 © 2026 Thanasis Karageorgos
 
 This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
@@ -212,6 +212,8 @@ A library tool for DJs who use Serato DJ (was "Serato Tagger" up to 0.9.28). Not
   * 1.2.8: chip menu in this order: Edit Tag | + Add (grey), Select, Bring to Front, Send to Back, Replace with,
     Rename, Merge with, New smart crate from, Remove | Clear (one "+ Add", no Deselect: Esc or a click). Del removes
     the picked chips (asks: the picked ones or every track); without picked chips it is still Remove from crate.
+  * 1.2.12: The player's height is locked again: the cover, Beat jump and the waveforms are measured once per
+    theme (from what they need) and then keep that size, so the cover can no longer grow while tracks play.
   * 1.2.11: Fix: the player's cover grew a little with each track (it followed the waveforms' height, which
     the cover itself held open); it is now sized from what the waveforms and the buttons need.
   * 1.2.10: Include Subcrate Tracks (Settings > Library, on): a crate also shows its subcrates' tracks, like
@@ -10872,7 +10874,7 @@ def funnel_icon(color, count=0):
 
 # ---- 0.9.29: TagDeck - name, logo (the tag chip winking with its x), window icon, own title bar, About
 APP_NAME = "TagDeck"
-APP_VERSION = "1.2.11"
+APP_VERSION = "1.2.12"
 APP_COPYRIGHT = "\u00A9 2026 Thanasis Karageorgos"
 APP_SLOGAN = "Tag · Crate · Play"
 LOGO_INK = "#C9732F"
@@ -18269,6 +18271,9 @@ class MainWindow(TitleBarMixin, QMainWindow):
             row = ps + 2 * bs + 2 * 8
             self.vol.setFixedWidth(max(40, row - self.btn_mute.sizeHint().width() - 6))
             self.time.setFixedWidth(row)              # 1.2.10: the time centred under the three buttons
+            self._cover_h = None                      # 1.2.12: measured again for this theme, then locked
+            if hasattr(self, "waves_box"):
+                self.waves_box.setMaximumHeight(16777215)
             QTimer.singleShot(0, self._align_player)
         m = max(14, int(THEME.get("radius", 14) * 0.8) + 4)
         if getattr(self, "player_panel", None) is not None:
@@ -18282,7 +18287,9 @@ class MainWindow(TitleBarMixin, QMainWindow):
         try:
             if THEME.get("classic") or THEME.get("transport") != "under_title" or not hasattr(self, "waves_box"):
                 return
-            ch = self.cue_bar.height()
+            # 1.2.12: everything from size hints, worked out once per theme and then locked: the cover, the
+            # waveforms (no taller than the cover) and so the whole player keep one height
+            ch = self.cue_bar.sizeHint().height()
             if ch > 10 and self.bj_box.height() != ch:
                 self.bj_box.setFixedHeight(ch)
             self.time.bottom_inset = max(0, (max(ch, self.bj_box.height()) - 12) // 2)   # the handle is 12 px
@@ -18292,8 +18299,18 @@ class MainWindow(TitleBarMixin, QMainWindow):
             # from what the column and the waveforms need, not from their current height: the cover itself
             # holds the panel open, so following the current height could only ever grow (1.2.11 fix)
             col = getattr(self, "_player_col", None)
-            h = max(self.waves_box.sizeHint().height(), col.sizeHint().height() if col is not None else 0)
-            if h > 40 and self.cover_lbl.height() != h:
+            h = getattr(self, "_cover_h", None)
+            if h is None:
+                if col is not None:
+                    col.invalidate()
+                    col.activate() if hasattr(col, "activate") else None
+                    self.player_panel.layout().activate()
+                h = max(self.waves_box.sizeHint().height(), col.sizeHint().height() if col is not None else 0)
+                if h <= 40:
+                    return
+                self._cover_h = h
+                self.waves_box.setMaximumHeight(h)
+            if self.cover_lbl.height() != h or self.cover_lbl.width() != h:
                 self.cover_lbl.setFixedSize(h, h)
                 if self.model.playing >= 0:
                     self.set_player_cover(self.model.tracks[self.model.playing]["full"])
